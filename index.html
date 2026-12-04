@@ -1,0 +1,1853 @@
+<!doctype html>
+<!--
+  Anyway Doors PoC — service- en klachtformulier, VERSIMPELDE versie, herwerkt naar formulierspec v0.3
+  Kopie van formulier_simpel.html. Bronnen:
+    - ANYWAY-formulierspec-v0.3.xlsx  (tabbladen F1 t/m F4, Verschillen, Keuzelijsten, Openstaand)
+    - ANYWAY-formulierenbord.pdf      (stroomdiagrammen serviceformulier p.2 en klachtformulier p.3)
+  De oude velden (soort, voornaam/achternaam, plaatser, plaatsingsjaar, deurtype/mechanisme, omschrijving en
+  foto's per deur, ...) zijn vervangen door de velden uit de spec. De opmaak volgt de huisstijl van anywaydoors.be
+  (Mulish, formulierstijl van /dienst-na-verkoop/). Tegen spam: reCAPTCHA en een honeypot (het veld 'website').
+  Geen CSRF-token: de API gebruikt geen cookies of login.
+  Viertalig (nl, fr, de, en): de taal komt uit de URL, zie bepaalTaal() en de vertalingen (VERTALINGEN) in het script.
+
+  Eén bestand, vier paden (de vier vlakken in het stroomdiagram):
+    formulier_type=SERVICE + aanvrager_type=PART    -> F1 Serviceaanvraag particulier
+    formulier_type=SERVICE + aanvrager_type=PARTNER -> F2 Serviceaanvraag partner
+    formulier_type=KLACHT  + aanvrager_type=PART    -> F3 Klachtmelding particulier
+    formulier_type=KLACHT  + aanvrager_type=PARTNER -> F4 Klachtmelding partner
+  Punt 11 is beslist: één formulier met voorwaarden. De keuze 'formulier_type' (Serviceaanvraag / Klachtmelding) is
+  daarom de eerste vraag; ze staat zelf niet in de spec (in het stroomdiagram zijn het twee startpunten).
+  ?formulier=service of ?formulier=klacht in de URL kiest het type vooraf.
+
+  Stappen: de blokken staan in zes <section class="stap">. Het script voegt de voortgang (bovenaan) en per stap de
+  knoppen Vorige / Volgende toe.
+    1 Aanvraag (soort melding, blok 0)   2 Gegevens (A0, 0B, A)   3 Deuren (B)
+    4 Probleem of Klacht (C, E)          5 Bijlagen (D, F)        6 Controleren (overzicht, G, versturen)
+  Blok E staat daardoor vóór blok D (in de spec is de volgorde C, D, E, F). Veldnamen en verzonden gegevens blijven
+  gelijk. 'Volgende' controleert enkel de zichtbare velden van de huidige stap en zet een foutmelding bij elk veld dat
+  nog niet in orde is. Elke stap krijgt een eigen item in de browsergeschiedenis (#stap-2, ...), zodat de knop
+  Terug van de browser een stap teruggaat in plaats van de pagina te verlaten.
+
+  Conventies:
+  - Optiewaarden zijn de CODES uit het tabblad Keuzelijsten (PART, JA, FLAGSHIP, BE, SWING, ANDERE, ...).
+  - Veldnamen zijn de Veld ID's uit de spec. Herhalende velden: deur_1_type, deur_2_in, probleem_2_tekst, ...
+    (n en k tellen vanaf 1, zoals in de spec: "Deur 2 - Pivot - Slaapkamer / Hal").
+  - data-als="voorwaarde"        = kolom 'Zichtbaar indien'. Grammatica: veld=WAARDE, veld!=WAARDE, veld>N, veld<N,
+                                   gecombineerd met & (en) en | (of); & bindt sterker dan |.
+                                   Een verborgen blok wordt ook disabled: het wordt niet gevalideerd en niet meegestuurd.
+  - data-verplicht-als="..."     = veld is enkel verplicht op de aangegeven paden (klantcode, media, aankoopbewijs).
+  - data-tekst-service / -klacht = tekst die wisselt met het formuliertype.
+  - Gele badges 'Nog te beslissen · N' = de gele cellen uit de spec; N verwijst naar het tabblad Openstaand.
+    De punten 2, 3, 4 en 12 staan niet meer als badge in het formulier maar in README.md (Openstaande punten);
+    punt 3 heet daar 'TODO afbeeldingen toevoegen' en heeft nog een badge bij de deurtypehulp.
+  - Versturen gebeurt via FormData naar de Azure Function; alle SQL-mapping gebeurt daar.
+
+  Validatieregels (client-side; de server moet ze ook controleren):
+    aanvrager_type ................ verplicht: PART | PARTNER
+    zelf_aangekocht ............... enkel SERVICE+PART, verplicht: JA | NEE
+    vorige_achternaam, vorige_voornaam  verplicht als zelf_aangekocht = NEE; vorige_extra optioneel
+    aankoopkanaal ................. PART, verplicht: FLAGSHIP | PARTNER  (SERVICE: enkel als zelf_aangekocht = JA)
+    partner_id .................... verplicht als aankoopkanaal = PARTNER (PART) of altijd (PARTNER); lijst L04
+    contact_naam, contact_email, contact_telefoon  PARTNER, verplicht; partner_eigen_ref optioneel
+    klantcode ..................... SERVICE+PART optioneel, op de drie andere paden verplicht (geen formaatregel in spec)
+    naam_factuur (PART) / klant_naam (PARTNER) .............. verplicht
+    straat_nr, postcode, plaats ... verplicht; land verplicht: BE | NL | FR | DE | LU (standaard BE)
+    email, telefoon (PART) / klant_email, klant_telefoon (PARTNER)  verplicht
+    aantal_deuren ................. verplicht 1..30; per deur n: deur_n_type (SWING | PIVOT | SCHUIFWAND),
+                                    deur_n_in en deur_n_out (L08, laatste optie ANDERE),
+                                    deur_n_in_anders / deur_n_out_anders verplicht bij ANDERE
+    probleem_k_tekst (SERVICE) / klacht_k_categorie + klacht_k_tekst (KLACHT)  verplicht
+    probleem_1_alle / klacht_1_alle  verplicht als aantal_deuren > 1
+    probleem_k_deuren / klacht_k_deuren  minstens één deur aanvinken als *_1_alle = NEE
+    media ......................... SERVICE optioneel, KLACHT verplicht; meerdere bestanden
+    interventie_gewenst ........... enkel SERVICE+PART, verplicht; zoekt_naar verplicht bij NEE (L09);
+                                    zoekt_materiaal verplicht bij MATERIAAL, zoekt_andere verplicht bij ANDERE
+    aankoopbewijs ................. enkel PART: SERVICE optioneel, KLACHT verplicht
+    akkoord_privacy (PART) / akkoord_gemachtigd (PARTNER), akkoord_garantie  verplicht
+-->
+<html lang="nl" data-formulier>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Serviceaanvraag — Anyway Doors (demo)</title>
+<meta name="robots" content="noindex, nofollow">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Mulish:wght@400;600;700&amp;display=swap">
+<style>
+  /* Huisstijl anywaydoors.be: Mulish, zwart op #F9F9F9, en de formulierstijl van /dienst-na-verkoop/
+     (velden 56px hoog, rand #B2B2B2, vulling #F8F8F8, geen afronding, groene verzendknop #27AE60,
+     knop Tarieven als groene pil #32CD32, secundaire knoppen als pil met grijze rand). */
+  :root {
+    --zwart: #000; --tekst: #1e1e1e; --grijs: #757575; --rand: #b2b2b2; --rand-knop: #949494; --lijn: #e1e1e1;
+    --vulling: #f8f8f8; --pagina: #f9f9f9; --wit: #fff;
+    --groen: #27ae60; --groen-hover: #219653; --groen-site: #32cd32; --fout: #c0392b;
+    --pijl: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M7 10l5 5 5-5H7z' fill='%231E1E1E'/%3E%3C/svg%3E");
+    --vinkje: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M9.5 16.6 5.4 12.5 4 13.9l5.5 5.5L20 8.9l-1.4-1.4z' fill='%23fff'/%3E%3C/svg%3E");
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  body { margin: 0; background: var(--pagina); color: var(--zwart); font: 400 16px/24px 'Mulish', Arial, sans-serif;
+    -webkit-font-smoothing: antialiased; }
+  [hidden] { display: none !important; }
+  p { margin: 0 0 16px; }
+  a { color: var(--tekst); text-decoration: underline; text-underline-offset: 2px; }
+  a:hover { color: var(--zwart); }
+  :focus-visible { outline: 2px solid var(--tekst); outline-offset: 2px; }
+
+  .pagina { max-width: 760px; margin: 0 auto; padding: 56px 16px 96px; overflow-x: clip; }
+  h1 { margin: 0 0 32px; font-size: 36px; line-height: 44px; font-weight: 700; color: var(--zwart); }
+
+  /* ---------- Blokken (één wit vlak per blok uit de spec) ---------- */
+  .blok { min-width: 0; margin: 0 0 24px; padding: 32px 32px 16px; border: 0; background: var(--wit); }
+  .blok > legend { float: left; width: 100%; margin: 0 0 24px; padding: 0; font-size: 24px; line-height: 32px; font-weight: 700; }
+  .blok > :not(legend) { clear: both; }
+  .blok.met-knop { position: relative; }
+  .blok.met-knop > legend { padding-right: 132px; }
+  .blok.met-knop > .knop-tarieven { position: absolute; top: 30px; right: 32px; }
+
+  .groep { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
+  .groep > legend { float: left; width: 100%; margin: 0 0 8px; padding: 0; font-size: 14px; line-height: 20px; color: var(--tekst); }
+  .groep > :not(legend) { clear: both; }
+
+  .veld { margin: 0 0 16px; }
+  .veld > label { display: block; margin: 0 0 8px; font-size: 14px; line-height: 20px; color: var(--tekst); }
+  .hint { display: block; margin: -4px 0 8px; font-size: 14px; line-height: 20px; color: var(--grijs); }
+  .req { color: var(--fout); }
+  .rij { display: grid; grid-template-columns: 1fr 2fr; gap: 0 16px; }
+
+  /* ---------- Velden ---------- */
+  input[type=text], input[type=email], input[type=tel], select, textarea {
+    display: block; width: 100%; height: 56px; margin: 0; padding: 0 16px; border: 1px solid var(--rand); border-radius: 0;
+    background-color: var(--vulling); color: var(--tekst); font: inherit; font-size: 16px; }
+  textarea { height: auto; min-height: 128px; padding: 14px 16px; resize: vertical; }
+  select { -webkit-appearance: none; appearance: none; padding-right: 48px; cursor: pointer;
+    background-image: var(--pijl); background-repeat: no-repeat; background-position: right 12px center; background-size: 24px; }
+  select.kort { max-width: 160px; }
+  input:focus, select:focus, textarea:focus { border-color: var(--tekst); }
+  ::placeholder { color: var(--grijs); opacity: 1; }
+  :user-invalid { border-color: var(--fout); }
+
+  input[type=radio], input[type=checkbox] { -webkit-appearance: none; appearance: none; flex: none; display: inline-grid;
+    place-content: center; width: 24px; height: 24px; margin: 0; border: 1px solid var(--rand); background: var(--wit); cursor: pointer; }
+  input[type=radio] { border-radius: 50%; }
+  input[type=radio]::before { content: ''; width: 12px; height: 12px; border-radius: 50%; background: var(--groen);
+    transform: scale(0); transition: transform .12s; }
+  input[type=radio]:checked { border-color: var(--groen); }
+  input[type=radio]:checked::before { transform: scale(1); }
+  input[type=checkbox]:checked { border-color: var(--groen); background: var(--groen) var(--vinkje) center / 18px no-repeat; }
+
+  input[type=file] { display: block; width: 100%; padding: 12px; border: 1px dashed var(--rand); background: var(--vulling);
+    color: var(--tekst); font: inherit; font-size: 14px; cursor: pointer; }
+  input[type=file]::file-selector-button { margin-right: 16px; padding: 12px 20px; border: 0; background: var(--tekst); color: var(--wit);
+    font: inherit; font-weight: 600; cursor: pointer; }
+  input[type=file]::file-selector-button:hover { background: var(--zwart); }
+  /* Eigen bestandsknop, zodat ook die in de taal van het formulier staat. Het echte veld blijft bedienbaar met het toetsenbord. */
+  .bestand { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 12px; border: 1px dashed var(--rand);
+    background: var(--vulling); font-size: 14px; }
+  .bestand-knop { flex: none; padding: 12px 20px; background: var(--tekst); color: var(--wit); font-weight: 600; cursor: pointer; }
+  .bestand-knop:hover { background: var(--zwart); }
+  .bestand-naam { min-width: 0; overflow-wrap: anywhere; }
+  input.bestand-veld { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden;
+    clip-path: inset(50%); opacity: 0; }
+  .bestand:has(+ .bestand-veld:focus-visible) { outline: 2px solid var(--tekst); outline-offset: 2px; }
+  .bestand:has(+ .bestand-veld.ongeldig) { border-color: var(--fout); }
+  html.vertaalt .pagina { visibility: hidden; }
+
+  /* Keuzes als vlakken, zoals de velden: vierkant, 56px, rand groen bij selectie */
+  .keuzes { display: flex; flex-wrap: wrap; gap: 12px; }
+  .blok > .keuzes { margin-bottom: 16px; }
+  .keuze { display: inline-flex; align-items: center; gap: 12px; min-height: 56px; margin: 0; padding: 12px 20px 12px 16px;
+    border: 1px solid var(--rand); background: var(--vulling); color: var(--tekst); font-size: 16px; line-height: 22px; cursor: pointer; }
+  .keuze:hover { border-color: var(--tekst); }
+  .keuze:has(input:checked) { border-color: var(--groen); box-shadow: inset 0 0 0 1px var(--groen); background: var(--wit); }
+  .keuze:has(input:disabled) { cursor: default; opacity: .6; }
+  .keuzes--groot .keuze { flex: 1 1 240px; align-items: flex-start; padding: 16px 20px 16px 16px; }
+  .keuze strong { display: block; font-weight: 700; }
+  .keuze small { display: block; margin-top: 2px; font-size: 14px; line-height: 20px; color: var(--grijs); }
+  .deurkeuze { display: grid; gap: 8px; }
+  .deurkeuze .keuze { display: flex; }
+
+  .akkoord { display: flex; align-items: flex-start; gap: 16px; margin: 0 0 16px; font-size: 14px; line-height: 22px;
+    color: var(--tekst); cursor: pointer; }
+
+  /* ---------- Knoppen ---------- */
+  .knop { display: inline-flex; align-items: center; justify-content: center; gap: 8px; font: inherit; font-weight: 600;
+    text-decoration: none; cursor: pointer; }
+  .knop-verzend { padding: 16px 24px; border: 0; border-radius: 0; background: var(--groen); color: var(--wit); font-size: 16px; }
+  .knop-verzend:hover { background: var(--groen-hover); }
+  .knop-verzend:disabled { opacity: .5; cursor: default; }
+  .knop-tarieven { padding: 10px 16px; border: 1px solid var(--groen-site); border-radius: 32px; background: var(--groen-site);
+    color: var(--wit); font-size: 14px; line-height: 20px; transition: background-color .2s, border-color .2s; }
+  .knop-tarieven:hover { border-color: var(--groen-hover); background: var(--groen-hover); color: var(--wit); }
+  .knop-sec { padding: 12px 16px; border: 1px solid var(--rand-knop); border-radius: 32px; background: transparent;
+    color: var(--tekst); font-size: 14px; line-height: 20px; }
+  .knop-sec:hover { border-color: var(--tekst); }
+  .knop-sec:disabled { opacity: .5; cursor: default; }
+  .losse-knop { display: flex; align-items: center; gap: 8px; margin: 0 0 24px; }
+
+  /* ---------- Meldingen, toelichting, badges ---------- */
+  .intro { margin: 0 0 16px; padding: 12px 16px; border-left: 4px solid var(--tekst); background: var(--pagina); font-size: 14px; line-height: 22px; }
+  .extra > .melding { margin-top: 8px; padding-top: 24px; border-top: 1px solid var(--lijn); }
+  .melding-kop { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 16px; }
+  .melding-kop h3 { margin: 0; font-size: 18px; line-height: 24px; font-weight: 700; }
+  .toevoegen { margin: 0 0 16px; }
+  .todo { display: inline-block; vertical-align: middle; margin-left: 4px; padding: 1px 8px; border: 1px solid #e3c85a;
+    border-radius: 12px; background: #fff2cc; color: #5a4700; font-size: 12px; line-height: 18px; font-weight: 600;
+    white-space: nowrap; cursor: help; }
+
+  /* ---------- Deurblokken (blok B) ---------- */
+  .deur { min-width: 0; margin: 0 0 16px; padding: 20px 20px 4px; border: 1px solid var(--lijn); background: var(--pagina); }
+  .deur > legend { float: left; width: 100%; margin: 0 0 16px; padding: 0; font-size: 18px; line-height: 24px; font-weight: 700; }
+  .deur > :not(legend) { clear: both; }
+  .deur input[type=text], .deur select { background-color: var(--wit); }
+
+  /* Hulp bij het deurtype: dicht tot de klant ze openklikt */
+  .deurhulp { margin-top: 8px; }
+  .deurhulp > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; width: fit-content; max-width: 100%;
+    padding: 4px 0; list-style: none; cursor: pointer; font-size: 14px; line-height: 20px; font-weight: 600; color: var(--tekst); }
+  .deurhulp > summary .label { white-space: nowrap; }
+  .deurhulp > summary::-webkit-details-marker { display: none; }
+  .deurhulp > summary::before { content: ''; width: 7px; height: 7px; margin: 0 2px; border-right: 2px solid currentColor;
+    border-bottom: 2px solid currentColor; transform: rotate(-45deg); transition: transform .15s; }
+  .deurhulp[open] > summary::before { transform: rotate(45deg); }
+  .deurhulp > summary .label { text-decoration: underline; text-underline-offset: 2px; }
+  .deurhulp-intro { margin: 8px 0 12px; font-size: 14px; line-height: 20px; color: var(--grijs); }
+  .deurtypes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 8px; }
+  .deurtype { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 12px; border: 1px solid var(--lijn);
+    background: var(--wit); color: var(--tekst); font: inherit; text-align: left; cursor: pointer; }
+  .deurtype:hover { border-color: var(--tekst); }
+  .deurtype[aria-pressed=true] { border-color: var(--groen); box-shadow: inset 0 0 0 1px var(--groen); }
+  .deurtype:disabled { cursor: default; opacity: .6; }
+  .foto { position: relative; display: grid; place-items: center; aspect-ratio: 4 / 3; margin-bottom: 8px; overflow: hidden;
+    background: var(--pagina); }
+  .foto img { width: 100%; height: 100%; object-fit: cover; }
+  .foto svg { width: 76%; height: auto; fill: none; stroke: var(--tekst); stroke-linecap: round; }
+  .foto svg .as { fill: var(--groen); stroke: none; }
+  .foto-label { position: absolute; left: 8px; bottom: 4px; font-size: 11px; line-height: 16px; color: var(--grijs); }
+  .deurtype-naam { font-size: 16px; line-height: 22px; font-weight: 700; }
+  .deurtype[aria-pressed=true] .deurtype-naam::after { content: ' \2713'; color: var(--groen); }
+  .deurtype-uitleg { font-size: 13px; line-height: 18px; color: var(--grijs); }
+
+  /* ---------- Voortgang (stappenbalk bovenaan) ---------- */
+  .voortgang { margin: 0 0 24px; padding: 20px 24px 16px; background: var(--wit); }
+  .voortgang-tekst { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 0 0 16px;
+    font-size: 14px; line-height: 20px; color: var(--grijs); }
+  .voortgang-tekst strong { font-size: 18px; line-height: 24px; color: var(--zwart); }
+  .stappen { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; margin: 0; padding: 0; list-style: none; }
+  .stappen li { position: relative; }
+  /* Verbindingslijn tussen twee bolletjes; groen tot en met de huidige stap */
+  .stappen li + li::before { content: ''; position: absolute; top: 15px; left: calc(-50% + 20px); right: calc(50% + 20px);
+    height: 2px; background: var(--lijn); transition: background-color .3s; }
+  .stappen li.voorbij::before { background: var(--groen); }
+  .stap-knop { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%; margin: 0; padding: 0 2px;
+    border: 0; background: none; color: var(--grijs); font: inherit; cursor: pointer; }
+  .stap-knop:disabled { cursor: default; }
+  .stap-nr { display: grid; place-items: center; width: 32px; height: 32px; border: 2px solid var(--rand); border-radius: 50%;
+    background: var(--wit); color: var(--grijs); font-size: 14px; line-height: 1; font-weight: 700;
+    transition: background-color .2s, border-color .2s, color .2s; }
+  .stap-knop:not(:disabled):hover .stap-nr { border-color: var(--tekst); }
+  .stap-naam { font-size: 13px; line-height: 18px; text-align: center; }
+  .stappen li.klaar .stap-nr { border-color: var(--groen); background: var(--groen) var(--vinkje) center / 20px no-repeat;
+    color: transparent; }
+  .stappen li.klaar .stap-naam { color: var(--tekst); }
+  .stappen li.actief .stap-nr { border-color: var(--tekst); background: var(--tekst); color: var(--wit); }
+  .stappen li.actief .stap-naam { color: var(--zwart); font-weight: 700; }
+
+  /* ---------- Stappen en stapknoppen ---------- */
+  .stap:focus { outline: none; }
+  @keyframes stap-vooruit { from { opacity: 0; transform: translateX(24px); } }
+  @keyframes stap-terug { from { opacity: 0; transform: translateX(-24px); } }
+  .stap.in-vooruit { animation: stap-vooruit .28s ease-out; }
+  .stap.in-terug { animation: stap-terug .28s ease-out; }
+  .stapknoppen { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; margin: 8px 0 0; }
+  .knop-vorige { margin-right: auto; }
+  .knop-vorige::before, .knop-volgende::after { content: ''; width: 7px; height: 7px; border-right: 2px solid currentColor;
+    border-bottom: 2px solid currentColor; }
+  .knop-vorige::before { margin-left: 4px; transform: rotate(135deg); }
+  .knop-volgende::after { margin-right: 4px; transform: rotate(-45deg); }
+
+  /* ---------- Foutmeldingen bij een veld (na 'Volgende' of 'Versturen') ---------- */
+  .foutmelding { display: flex; align-items: flex-start; gap: 8px; margin: 8px 0 0; font-size: 14px; line-height: 20px;
+    font-weight: 600; color: var(--fout); }
+  .foutmelding::before { content: '!'; flex: none; display: grid; place-items: center; width: 18px; height: 18px; margin-top: 1px;
+    border-radius: 50%; background: var(--fout); color: var(--wit); font-size: 12px; line-height: 1; font-weight: 700; }
+  input[aria-invalid=true], select[aria-invalid=true], textarea[aria-invalid=true] { border-color: var(--fout); }
+  .ongeldig .keuze:not(:has(input:checked)) { border-color: var(--fout); }
+  .akkoord.ongeldig input[type=checkbox] { border-color: var(--fout); }
+  .akkoord + .foutmelding { margin: -8px 0 16px 40px; }
+
+  /* ---------- Overzicht in de laatste stap ---------- */
+  .blok > h2 { margin: 0 0 8px; font-size: 24px; line-height: 32px; font-weight: 700; }
+  .blok > .uitleg { margin: 0 0 24px; font-size: 14px; line-height: 22px; color: var(--grijs); }
+  .samenvatting-stap { padding: 16px 0; border-top: 1px solid var(--lijn); }
+  .samenvatting-stap:first-child { padding-top: 0; border-top: 0; }
+  .samenvatting-kop { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 12px; }
+  .samenvatting-kop h3 { margin: 0; font-size: 18px; line-height: 24px; font-weight: 700; }
+  .samenvatting-kop .knop-sec { padding: 6px 14px; }
+  .samenvatting dl { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 8px 16px; margin: 0;
+    font-size: 14px; line-height: 20px; }
+  .samenvatting dt { color: var(--grijs); }
+  .samenvatting dd { margin: 0; color: var(--tekst); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .samenvatting .leeg { margin: 0; font-size: 14px; color: var(--grijs); }
+
+  /* ---------- Versturen en status ---------- */
+  .verzenden { margin-top: 8px; }
+  .g-recaptcha { margin-bottom: 24px; }
+  .demo-banner { position: sticky; top: 0; z-index: 1000; background: #FFF4CE; border-bottom: 2px solid #E0A800;
+    color: #1E1E1E; padding: 10px 16px; text-align: center; font-weight: 600; font-size: 15px; line-height: 1.4; }
+  .demo-banner small { display: block; font-weight: 400; }
+  /* Honeypot: buiten beeld. Niet display:none, want dat slaan veel bots over. */
+  .hp { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
+  #overzicht { margin: 24px 0 0; padding: 16px 20px; border-left: 4px solid var(--groen); background: var(--wit);
+    font: inherit; white-space: pre-wrap; }
+  #overzicht.fout { border-left-color: var(--fout); }
+  .bedankt { padding: 40px 32px 24px; border-left: 4px solid var(--groen); }
+  .bedankt:focus { outline: none; }
+  .bedankt-icoon { display: block; width: 56px; height: 56px; margin: 0 0 20px; border-radius: 50%;
+    background: var(--groen) var(--vinkje) center / 34px no-repeat; }
+  .bedankt h2 { margin: 0 0 12px; font-size: 28px; line-height: 36px; font-weight: 700; }
+  .bedankt-ref { display: inline-block; margin: 4px 0 0; padding: 8px 14px; background: var(--pagina); font-size: 20px;
+    line-height: 28px; font-weight: 700; letter-spacing: .02em; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .stap.in-vooruit, .stap.in-terug { animation: none; }
+    .stap-nr, .stappen li + li::before { transition: none; }
+  }
+
+  @media (max-width: 560px) {
+    .pagina { padding-top: 32px; }
+    h1 { font-size: 28px; line-height: 36px; margin-bottom: 24px; }
+    .blok { padding: 24px 20px 8px; }
+    .blok > legend { font-size: 20px; line-height: 28px; }
+    .blok.met-knop > legend { padding-right: 0; }
+    .blok.met-knop > .knop-tarieven { position: static; display: flex; width: max-content; margin-bottom: 16px; }
+    .rij { grid-template-columns: 1fr; }
+    .deur { padding: 16px 16px 0; }
+    .deurtypes { grid-template-columns: 1fr; }
+    .deurtype { display: grid; grid-template-columns: 112px 1fr; column-gap: 12px; align-content: start; }
+    .deurtype .foto { grid-row: 1 / span 2; margin: 0; }
+    .knop-verzend { width: 100%; }
+    .voortgang { padding: 16px 16px 14px; }
+    .stap-naam { display: none; }
+    .stappen li + li::before { left: calc(-50% + 18px); right: calc(50% + 18px); }
+    .stapknoppen .knop-verzend { flex: 1 1 auto; width: auto; }
+    .knop-naar { display: none; }
+    .stapknoppen .knop-controle { order: 3; flex-basis: 100%; }
+    .samenvatting dl { grid-template-columns: 1fr; gap: 0; }
+    .samenvatting dd { margin-bottom: 10px; }
+    .bedankt { padding: 32px 20px 16px; }
+    .bedankt h2 { font-size: 24px; line-height: 32px; }
+  }
+</style>
+<script>
+  // Taal van het formulier en van onze mails aan de klant: wat de klant hier leest, is ook de taal van de mails.
+  // Geen extra vraag in het formulier. In volgorde van betrouwbaarheid:
+  //   1. ?taal=fr in de URL (nodig als het formulier op een ander domein of in een iframe staat)
+  //   2. een taalmap in de eigen URL: /fr/..., /de/..., /en/...
+  //   3. <html lang> van de pagina op anywaydoors.be waarin het formulier staat (Weglot zet die per taal)
+  //   4. de vorige pagina, als die in /fr/, /de/ of /en/ op anywaydoors.be staat. Browsers geven tussen twee domeinen
+  //      meestal enkel het domein door: 'geen taalmap' zegt dan niets, en wordt dus niet als Nederlands gelezen.
+  //   5. de taalvoorkeur van de browser   6. Nederlands
+  var TALEN = ['nl', 'fr', 'de', 'en'];
+  function taalcode(waarde) {
+    var code = String(waarde || '').trim().slice(0, 2).toLowerCase();
+    return TALEN.indexOf(code) >= 0 ? code : null;
+  }
+  function isSite(host) { return /(^|\.)anywaydoors\.be$/i.test(host || ''); }
+  function taalmap(pad) {
+    var map = /^\/(fr|de|en)(\/|$)/i.exec(pad);
+    return map ? map[1].toLowerCase() : null;
+  }
+  function bepaalTaal() {
+    var taal = taalcode(new URLSearchParams(location.search).get('taal')) || taalmap(location.pathname);
+    if (taal) return taal;
+    try {   // een iframe op een ander domein mag de bovenliggende pagina niet lezen: dan gewoon verder
+      var pagina = window.parent && window.parent !== window ? window.parent : window;
+      var html = pagina.document.documentElement;
+      // data-formulier: dit bestand zelf, met zijn vaste lang="nl". Dat zegt niets over de taal van de klant.
+      if (isSite(pagina.location.hostname) && !html.hasAttribute('data-formulier')) taal = taalcode(html.lang);
+      if (taal) return taal;
+    } catch (fout) { /* ander domein */ }
+    try {
+      var vorige = new URL(document.referrer);
+      if (isSite(vorige.hostname)) {
+        taal = taalmap(vorige.pathname);
+        if (taal) return taal;
+        if (vorige.origin === location.origin) return 'nl';   // volledig pad gekend en geen taalmap: de Nederlandse site
+      }
+    } catch (fout) { /* geen vorige pagina */ }
+    var voorkeur = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language];
+    for (var i = 0; i < voorkeur.length; i++) {
+      taal = taalcode(voorkeur[i]);
+      if (taal) return taal;
+    }
+    return 'nl';
+  }
+  var TAAL = bepaalTaal();
+  if (taalcode(document.documentElement.lang) !== TAAL) document.documentElement.lang = TAAL;
+  if (TAAL !== 'nl') {   // niet even Nederlands tonen voor de vertaling klaar is
+    document.documentElement.classList.add('vertaalt');
+    setTimeout(function () { document.documentElement.classList.remove('vertaalt'); }, 2000);
+  }
+  // DEMO: geen reCAPTCHA, er wordt niets verstuurd.
+</script>
+</head>
+<body>
+<div class="demo-banner" id="demo-banner" role="note"></div>
+<script>
+  (function () {
+    var tekst = {
+      nl: ['Testversie: er wordt niets verstuurd of opgeslagen.', 'Vul geen echte klantgegevens of foto\u2019s in.'],
+      fr: ['Version de test : rien n\u2019est envoy\u00e9 ni enregistr\u00e9.', 'N\u2019utilisez pas de vraies donn\u00e9es clients ni de vraies photos.'],
+      de: ['Testversion: Es wird nichts gesendet oder gespeichert.', 'Bitte keine echten Kundendaten oder Fotos eingeben.'],
+      en: ['Test version: nothing is sent or stored.', 'Do not enter real customer data or photos.']
+    }[TAAL] || null;
+    if (!tekst) tekst = ['Testversie: er wordt niets verstuurd of opgeslagen.', 'Vul geen echte klantgegevens of foto\u2019s in.'];
+    var b = document.getElementById('demo-banner');
+    b.textContent = tekst[0];
+    var s = document.createElement('small'); s.textContent = tekst[1]; b.appendChild(s);
+  })();
+</script>
+<main class="pagina">
+<h1><span data-tekst-service="Serviceaanvraag" data-tekst-klacht="Klachtmelding">Serviceaanvraag</span></h1>
+
+<!-- novalidate: het script valideert per stap. De browser zou anders bij Versturen blijven hangen op een verplicht
+     veld in een verborgen stap, en dat veld kan hij niet tonen. -->
+<form method="post" action="#" enctype="multipart/form-data" id="formulier" novalidate>
+
+  <!-- Voortgang: de bolletjes worden door het script aangemaakt, één per <section class="stap"> -->
+  <nav class="voortgang" id="voortgang" aria-label="Voortgang">
+    <p class="voortgang-tekst"><span id="voortgang-teller">Stap 1 van 6</span> <strong id="voortgang-titel">Aanvraag</strong></p>
+    <ol class="stappen" id="stappen"></ol>
+  </nav>
+
+  <!-- =================================== STAP 1 - AANVRAAG =================================== -->
+  <section class="stap" data-titel="Aanvraag">
+
+  <!-- ============ SOORT MELDING ============
+       Punt 11 (beslist): één formulier met voorwaarden. Deze keuze staat niet in de spec; in het stroomdiagram zijn
+       service en klacht twee startpunten. ?formulier=service of ?formulier=klacht in de URL kiest vooraf. -->
+  <fieldset class="blok">
+    <legend>Waarvoor neemt u contact op? <span class="req">*</span></legend>
+    <div class="keuzes keuzes--groot">
+      <label class="keuze"><input type="radio" name="formulier_type" value="SERVICE" checked required>
+        <span><strong>Serviceaanvraag</strong><small>Een probleem met uw deur, of u zoekt een handleiding, materiaal of advies</small></span></label>
+      <label class="keuze"><input type="radio" name="formulier_type" value="KLACHT" required>
+        <span><strong>Klachtmelding</strong><small>Schade aan de deur, of een klacht over de plaatsing of afwerking</small></span></label>
+    </div>
+    <!-- F3: inleidende regel bovenaan het klachtformulier. De link schakelt binnen hetzelfde formulier naar service. -->
+    <p class="intro" data-als="formulier_type=KLACHT"><span data-zin="Geen klantcode bij de hand? [Dien dan een serviceaanvraag in].">Geen klantcode bij de hand?
+      <a href="?formulier=service" data-kies-type="SERVICE">Dien dan een serviceaanvraag in</a>.</span>
+      <span class="todo" title="Punt 6 – Doorverwijzing zonder klantcode: tekst en link nog vast te leggen (Bram).">Nog te beslissen · 6</span></p>
+  </fieldset>
+
+  <!-- ============ BLOK 0 - WIE DIENT DE AANVRAAG IN ============ -->
+  <fieldset class="blok">
+    <legend>Wie dient de aanvraag in</legend>
+    <fieldset class="groep">
+      <legend><span data-tekst-service="Ik dien deze aanvraag in als" data-tekst-klacht="Ik dien deze klacht in als">Ik dien deze aanvraag in als</span>
+        <span class="req">*</span></legend>
+      <div class="keuzes">
+        <label class="keuze"><input type="radio" name="aanvrager_type" value="PART" required> Particulier</label>
+        <label class="keuze"><input type="radio" name="aanvrager_type" value="PARTNER" required> Partner</label>
+      </div>
+    </fieldset>
+
+    <!-- F1: zelf aangekocht? (enkel service + particulier; vervalt op F2, F3, F4) -->
+    <div data-als="formulier_type=SERVICE &amp; aanvrager_type=PART">
+      <fieldset class="groep">
+        <legend>Heeft u de deuren zelf aangekocht? <span class="req">*</span></legend>
+        <div class="keuzes">
+          <label class="keuze"><input type="radio" name="zelf_aangekocht" value="JA" required> Ja</label>
+          <label class="keuze"><input type="radio" name="zelf_aangekocht" value="NEE" required> Nee</label>
+        </div>
+      </fieldset>
+    </div>
+
+    <!-- Aankoopkanaal: F1 als zelf_aangekocht = JA; F3 als aanvrager_type = PART (geen aankoopvraag op het klachtformulier) -->
+    <div data-als="zelf_aangekocht=JA | formulier_type=KLACHT &amp; aanvrager_type=PART">
+      <fieldset class="groep">
+        <legend>Waar heeft u de deuren aangekocht? <span class="req">*</span></legend>
+        <div class="keuzes">
+          <label class="keuze"><input type="radio" name="aankoopkanaal" value="FLAGSHIP" required> Flagshipstore Massenhoven</label>
+          <label class="keuze"><input type="radio" name="aankoopkanaal" value="PARTNER" required> Via een partner</label>
+        </div>
+      </fieldset>
+      <div class="veld" data-als="aankoopkanaal=PARTNER">
+        <label for="partner_id">Bij welke partner? <span class="req">*</span>
+          <span class="todo" title="Punt 1 – Partnerlijst (L04) nog aan te leveren (Bram). Hieronder staan als placeholder de testpartners uit de database (core.partner).">Nog te beslissen · 1</span></label>
+        <select id="partner_id" name="partner_id" data-lijst="L04" required></select>
+      </div>
+    </div>
+
+    <!-- F2 / F4: partner kiest meteen zijn partner -->
+    <div class="veld" data-als="aanvrager_type=PARTNER">
+      <label for="partner_id_partner">Voor welke partner dient u deze aanvraag in? <span class="req">*</span>
+        <span class="todo" title="Punt 1 – Partnerlijst (L04) nog aan te leveren (Bram). Hieronder staan als placeholder de testpartners uit de database (core.partner).">Nog te beslissen · 1</span></label>
+      <select id="partner_id_partner" name="partner_id" data-lijst="L04" required></select>
+    </div>
+  </fieldset>
+  </section>
+
+  <!-- =================================== STAP 2 - GEGEVENS =================================== -->
+  <section class="stap" data-titel="Gegevens">
+
+  <!-- ============ BLOK A0 - GEGEVENS OORSPRONKELIJKE KOPER (F1, enkel als zelf_aangekocht = NEE) ============ -->
+  <fieldset class="blok" data-als="zelf_aangekocht=NEE">
+    <legend>Gegevens van de oorspronkelijke koper</legend>
+    <div class="veld">
+      <label for="vorige_achternaam">Achternaam van de oorspronkelijke koper <span class="req">*</span></label>
+      <span class="hint" id="vorige_achternaam_hint">Op deze naam staat de order bij ons geregistreerd</span>
+      <input type="text" id="vorige_achternaam" name="vorige_achternaam" required autocomplete="off" aria-describedby="vorige_achternaam_hint">
+    </div>
+    <div class="veld">
+      <label for="vorige_voornaam">Voornaam van de oorspronkelijke koper <span class="req">*</span></label>
+      <input type="text" id="vorige_voornaam" name="vorige_voornaam" required autocomplete="off">
+    </div>
+    <div class="veld">
+      <label for="vorige_extra">Extra informatie die ons kan helpen</label>
+      <span class="hint" id="vorige_extra_hint">Bijvoorbeeld het bouwjaar van de woning, een factuurnummer of het jaar van plaatsing</span>
+      <textarea id="vorige_extra" name="vorige_extra" rows="3" aria-describedby="vorige_extra_hint"></textarea>
+    </div>
+  </fieldset>
+
+  <!-- ============ BLOK 0B - CONTACTPERSOON BIJ DE PARTNER (F2, F4) ============ -->
+  <fieldset class="blok" data-als="aanvrager_type=PARTNER">
+    <legend>Contactpersoon bij de partner</legend>
+    <div class="veld">
+      <label for="contact_naam">Uw naam <span class="req">*</span></label>
+      <input type="text" id="contact_naam" name="contact_naam" required autocomplete="name">
+    </div>
+    <div class="veld">
+      <label for="contact_email">Uw e-mailadres <span class="req">*</span>
+        <span class="todo" title="Punt 10 – Bevestigingsmail bij partners: enkel naar de contactpersoon, of ook naar de eindklant? (Bram)">Nog te beslissen · 10</span></label>
+      <input type="email" id="contact_email" name="contact_email" required autocomplete="email">
+    </div>
+    <div class="veld">
+      <label for="contact_telefoon">Uw telefoonnummer <span class="req">*</span></label>
+      <input type="tel" id="contact_telefoon" name="contact_telefoon" required autocomplete="tel">
+    </div>
+    <div class="veld">
+      <label for="partner_eigen_ref">Uw eigen referentie of ordernummer</label>
+      <span class="hint" id="partner_eigen_ref_hint">Vermelden wij in onze communicatie terug</span>
+      <input type="text" id="partner_eigen_ref" name="partner_eigen_ref" aria-describedby="partner_eigen_ref_hint">
+    </div>
+  </fieldset>
+
+  <!-- ============ BLOK A - GEGEVENS VAN DE AANVRAGER (F1, F3: particulier) ============ -->
+  <fieldset class="blok" data-als="aanvrager_type=PART">
+    <legend>Uw gegevens</legend>
+    <div class="veld">
+      <label for="klantcode">Klantcode <span class="req" hidden>*</span></label>
+      <!-- F1 optioneel, F3 verplicht ("wie geen klantcode heeft, hoort op het serviceformulier thuis") -->
+      <input type="text" id="klantcode" name="klantcode" placeholder="B123456" data-verplicht-als="formulier_type=KLACHT" autocomplete="off">
+    </div>
+    <div class="veld">
+      <label for="naam_factuur">Naam vermeld op de factuur <span class="req">*</span>
+        <span class="todo" data-als="zelf_aangekocht=NEE" title="Punt 7 – Dit label klopt niet bij een overname (zelf_aangekocht = NEE). Voorstel in de spec: dan 'Uw naam'. Nog niet beslist (Bram).">Nog te beslissen · 7</span></label>
+      <input type="text" id="naam_factuur" name="naam_factuur" required autocomplete="name">
+    </div>
+    <div class="veld">
+      <label for="straat_nr">Straat en huisnummer <span class="req">*</span></label>
+      <input type="text" id="straat_nr" name="straat_nr" required autocomplete="address-line1">
+    </div>
+    <div class="rij">
+      <div class="veld">
+        <label for="postcode">Postcode <span class="req">*</span></label>
+        <input type="text" id="postcode" name="postcode" required autocomplete="postal-code">
+      </div>
+      <div class="veld">
+        <label for="plaats">Plaats <span class="req">*</span></label>
+        <input type="text" id="plaats" name="plaats" required autocomplete="address-level2">
+      </div>
+    </div>
+    <div class="veld">
+      <label for="land">Land <span class="req">*</span></label>
+      <select id="land" name="land" data-lijst="L05" data-standaard="BE" required autocomplete="country"></select>
+    </div>
+    <div class="veld">
+      <label for="email">E-mailadres <span class="req">*</span></label>
+      <input type="email" id="email" name="email" required autocomplete="email">
+    </div>
+    <div class="veld">
+      <label for="telefoon">Telefoonnummer <span class="req">*</span></label>
+      <span class="hint" id="telefoon_hint">Landnummer mag, bv. +32</span>
+      <input type="tel" id="telefoon" name="telefoon" required autocomplete="tel" aria-describedby="telefoon_hint">
+    </div>
+  </fieldset>
+
+  <!-- ============ BLOK A - GEGEVENS VAN DE EINDKLANT (F2, F4: partner) ============ -->
+  <fieldset class="blok" data-als="aanvrager_type=PARTNER">
+    <legend>Gegevens van de eindklant</legend>
+    <div class="veld">
+      <label for="klantcode_klant">Dossiernummer van de klant <span class="req">*</span></label>
+      <input type="text" id="klantcode_klant" name="klantcode" placeholder="B123456" required autocomplete="off">
+    </div>
+    <div class="veld">
+      <label for="klant_naam">Naam van de klant <span class="req">*</span></label>
+      <input type="text" id="klant_naam" name="klant_naam" required autocomplete="off">
+    </div>
+    <div class="veld">
+      <label for="straat_nr_klant">Plaatsingsadres - straat en huisnummer <span class="req">*</span></label>
+      <input type="text" id="straat_nr_klant" name="straat_nr" required autocomplete="off">
+    </div>
+    <div class="rij">
+      <div class="veld">
+        <label for="postcode_klant">Plaatsingsadres - postcode <span class="req">*</span></label>
+        <input type="text" id="postcode_klant" name="postcode" required autocomplete="off">
+      </div>
+      <div class="veld">
+        <label for="plaats_klant">Plaatsingsadres - plaats <span class="req">*</span></label>
+        <input type="text" id="plaats_klant" name="plaats" required autocomplete="off">
+      </div>
+    </div>
+    <div class="veld">
+      <label for="land_klant">Plaatsingsadres - land <span class="req">*</span></label>
+      <select id="land_klant" name="land" data-lijst="L05" data-standaard="BE" required></select>
+    </div>
+    <div class="veld">
+      <label for="klant_email">E-mailadres van de klant <span class="req">*</span></label>
+      <input type="email" id="klant_email" name="klant_email" required autocomplete="off">
+    </div>
+    <div class="veld">
+      <label for="klant_telefoon">Telefoonnummer van de klant <span class="req">*</span></label>
+      <input type="tel" id="klant_telefoon" name="klant_telefoon" required autocomplete="off">
+    </div>
+  </fieldset>
+  </section>
+
+  <!-- =================================== STAP 3 - DEUREN =================================== -->
+  <section class="stap" data-titel="Deuren">
+
+  <!-- ============ BLOK B - GEGEVENS VAN DE DEUREN (identiek in alle vier) ============
+       Ruimtelijst L08 (punt 2) staat in README.md. De hulp bij het deurtype zit in elk deurblok (zie #deur-sjabloon). -->
+  <fieldset class="blok">
+    <legend>Gegevens van de deuren</legend>
+    <div class="veld">
+      <label for="aantal_deuren">Over hoeveel deuren gaat deze aanvraag? <span class="req">*</span></label>
+      <select id="aantal_deuren" name="aantal_deuren" class="kort" data-lijst="L06" required></select>
+    </div>
+    <div id="deuren"></div>
+  </fieldset>
+  </section>
+
+  <!-- ============================ STAP 4 - PROBLEEM (SERVICE) / KLACHT ============================ -->
+  <section class="stap" data-titel="Probleem" data-titel-klacht="Klacht">
+
+  <!-- ============ BLOK C - OMSCHRIJVING VAN HET PROBLEEM (F1, F2) / VAN DE KLACHT (F3, F4) ============ -->
+  <fieldset class="blok" data-als="formulier_type=SERVICE">
+    <legend>Omschrijving van het probleem</legend>
+    <div class="meldingen" data-prefix="probleem"></div>
+  </fieldset>
+  <fieldset class="blok" data-als="formulier_type=KLACHT">
+    <legend>Omschrijving van de klacht</legend>
+    <div class="meldingen" data-prefix="klacht"></div>
+  </fieldset>
+
+  <!-- ============ BLOK E - GEWENSTE OPVOLGING (F1; vervalt op F2, F3, F4 - knop TARIEVEN blijft) ============
+       Staat in deze stap bij het probleem (in de spec na blok D), zodat stap 5 enkel de bijlagen bevat. -->
+  <fieldset class="blok met-knop" data-als="formulier_type=SERVICE">
+    <legend>Gewenste opvolging</legend>
+    <a class="knop knop-tarieven" data-link="voorwaarden" href="https://anywaydoors.be/wp-content/uploads/2025/08/ANYWAY-service-en-garantiebepalingen-augustus-2025.pdf" target="_blank" rel="noopener">Tarieven</a>
+    <div data-als="aanvrager_type=PART">
+      <fieldset class="groep">
+        <legend>Is er een interventie gewenst? <span class="req">*</span></legend>
+        <div class="keuzes">
+          <label class="keuze"><input type="radio" name="interventie_gewenst" value="JA" required> Ja</label>
+          <label class="keuze"><input type="radio" name="interventie_gewenst" value="NEE" required> Nee</label>
+        </div>
+      </fieldset>
+      <div data-als="interventie_gewenst=NEE">
+        <div class="veld">
+          <label for="zoekt_naar">Waarnaar bent u op zoek? <span class="req">*</span></label>
+          <select id="zoekt_naar" name="zoekt_naar" data-lijst="L09" required></select>
+        </div>
+        <div class="veld" data-als="zoekt_naar=MATERIAAL">
+          <label for="zoekt_materiaal">Welk materiaal heeft u nodig? <span class="req">*</span></label>
+          <textarea id="zoekt_materiaal" name="zoekt_materiaal" rows="3" required></textarea>
+        </div>
+        <div class="veld" data-als="zoekt_naar=ANDERE">
+          <label for="zoekt_andere">Waarmee kunnen wij u helpen? <span class="req">*</span></label>
+          <textarea id="zoekt_andere" name="zoekt_andere" rows="3" required></textarea>
+        </div>
+      </div>
+    </div>
+    <!-- F2: interventie geldt altijd als gewenst, de vraag vervalt; knop wel behouden -->
+    <p data-als="aanvrager_type=PARTNER">Bij een aanvraag via een partner geldt een interventie altijd als gewenst.
+      <span class="todo" title="Punt 14 – Partner zonder interventie: een partner die enkel advies of een handleiding zoekt, heeft nu geen formulier. Bewust? (Bram)">Nog te beslissen · 14</span></p>
+  </fieldset>
+  <!-- F3/F4: blok E vervalt, maar de knop TARIEVEN is nog een open vraag (punt 9) -->
+  <p class="losse-knop" data-als="formulier_type=KLACHT">
+    <a class="knop knop-tarieven" data-link="voorwaarden" href="https://anywaydoors.be/wp-content/uploads/2025/08/ANYWAY-service-en-garantiebepalingen-augustus-2025.pdf" target="_blank" rel="noopener">Tarieven</a>
+    <span class="todo" title="Punt 9 – Knop TARIEVEN op het klachtformulier behouden of niet, nu de vraag naar interventie vervalt? (Bram)">Nog te beslissen · 9</span></p>
+  </section>
+
+  <!-- =================================== STAP 5 - BIJLAGEN =================================== -->
+  <section class="stap" data-titel="Bijlagen">
+
+  <!-- ============ BLOK D - BEELDMATERIAAL ============
+       Uploadlimieten (punt 4) staan in README.md. -->
+  <fieldset class="blok">
+    <legend>Beeldmateriaal</legend>
+    <div class="veld">
+      <label for="media"><span data-tekst-service="Foto's en/of video's van het probleem" data-tekst-klacht="Foto's en/of video's van de klacht">Foto's en/of video's van het probleem</span>
+        <span class="req" hidden>*</span></label>
+      <span class="hint" id="media_hint">Meerdere bestanden toegestaan.
+        <span class="todo" data-als="formulier_type=KLACHT" title="Punt 5 – Fotochecklist bij klachten: vaste reeks afdwingen (vooraanzicht, achterzijde, hangzijde, sluitzijde, detail)? (Bram) Niet gebouwd.">Nog te beslissen · 5</span></span>
+      <!-- F1/F2 optioneel, F3/F4 verplicht -->
+      <input type="file" id="media" name="media" multiple accept=".jpg,.jpeg,.png,.gif,.webp,.heic,.heif,.mp4,.m4v,.mov,.avi,.webm" data-verplicht-als="formulier_type=KLACHT" aria-describedby="media_hint">
+    </div>
+  </fieldset>
+
+  <!-- ============ BLOK F - AANKOOPBEWIJS (F1 optioneel, F3 verplicht; vervalt bij partners) ============ -->
+  <fieldset class="blok" data-als="aanvrager_type=PART">
+    <legend>Aankoopbewijs</legend>
+    <div class="veld">
+      <label for="aankoopbewijs">Aankoopbewijs <span class="req" hidden>*</span></label>
+      <span class="hint" id="aankoopbewijs_hint"><span data-tekst-service="Optioneel." data-tekst-klacht="Factuur of bestelbon.">Optioneel.</span></span>
+      <input type="file" id="aankoopbewijs" name="aankoopbewijs" accept=".pdf,.jpg,.jpeg,.png,.gif,.webp,.heic,.heif" data-verplicht-als="formulier_type=KLACHT" aria-describedby="aankoopbewijs_hint">
+    </div>
+  </fieldset>
+  </section>
+
+  <!-- =================================== STAP 6 - CONTROLEREN EN VERSTUREN =================================== -->
+  <section class="stap" data-titel="Controleren">
+
+  <!-- Overzicht van stap 1 t/m 5; het script vult #samenvatting telkens de klant deze stap opent -->
+  <div class="blok">
+    <h2><span data-tekst-service="Controleer uw aanvraag" data-tekst-klacht="Controleer uw klacht">Controleer uw aanvraag</span></h2>
+    <p class="uitleg">Klopt alles? Met 'Wijzigen' gaat u terug naar die stap. Wat u al invulde, blijft bewaard.</p>
+    <div class="samenvatting" id="samenvatting"></div>
+  </div>
+
+  <!-- ============ BLOK G - AKKOORD ============
+       Taal van bevestigingsmail en tarievendocument (punt 12) staat in README.md. -->
+  <fieldset class="blok">
+    <legend>Akkoord</legend>
+    <!-- Privacy-URL: /privacy-policy/ gevonden op anywaydoors.be, niet in de spec - graag bevestigen -->
+    <div data-als="aanvrager_type=PART">
+      <label class="akkoord"><input type="checkbox" name="akkoord_privacy" value="JA" required>
+        <span><span data-zin="Ik verleen Anyway Doors toestemming om mijn gegevens te verwerken zoals omschreven in de [privacyverklaring]">Ik verleen Anyway Doors toestemming om mijn gegevens te verwerken zoals omschreven in de
+        <a data-link="privacy" href="https://anywaydoors.be/privacy-policy/" target="_blank" rel="noopener">privacyverklaring</a></span> <span class="req">*</span></span></label>
+    </div>
+    <div data-als="aanvrager_type=PARTNER">
+      <label class="akkoord"><input type="checkbox" name="akkoord_gemachtigd" value="JA" required>
+        <span><span data-zin="Ik bevestig dat ik gemachtigd ben om de gegevens van deze klant met Anyway Doors te delen ([privacyverklaring])">Ik bevestig dat ik gemachtigd ben om de gegevens van deze klant met Anyway Doors te delen
+        (<a data-link="privacy" href="https://anywaydoors.be/privacy-policy/" target="_blank" rel="noopener">privacyverklaring</a>)</span> <span class="req">*</span>
+        <span class="todo" title="Punt 8 – Verklaring gemachtigd vervangt het privacy-akkoord op de partnerformulieren; de eindklant kan zelf niet aanvinken. Voorleggen aan wie de privacyverklaring beheert (Bram).">Nog te beslissen · 8</span></span></label>
+    </div>
+    <label class="akkoord"><input type="checkbox" name="akkoord_garantie" value="JA" required>
+      <span><span data-zin="Ik verklaar mij akkoord met de actuele garantievoorwaarden en tarieven ([raadpleeg document])">Ik verklaar mij akkoord met de actuele garantievoorwaarden en tarieven
+      (<a data-link="voorwaarden" href="https://anywaydoors.be/wp-content/uploads/2025/08/ANYWAY-service-en-garantiebepalingen-augustus-2025.pdf" target="_blank" rel="noopener">raadpleeg document</a>)</span> <span class="req">*</span></span></label>
+  </fieldset>
+
+  <div class="verzenden">
+    <noscript><p>JavaScript is nodig om dit formulier naar de API te versturen.</p></noscript>
+    <div class="stapknoppen">
+      <button type="submit" class="knop knop-verzend"><span data-tekst-service="Aanvraag versturen" data-tekst-klacht="Klacht versturen">Aanvraag versturen</span></button>
+    </div>
+  </div>
+  </section>
+
+  <!-- Honeypot: mensen zien dit veld niet, eenvoudige bots vullen het in en dan weigert de API de inzending.
+       Buiten de stappen, dus niet in het overzicht. De data-attributen houden wachtwoordbeheerders weg. -->
+  <div class="hp" aria-hidden="true">
+    <label for="hp-website">Laat dit veld leeg</label>
+    <input type="text" id="hp-website" name="website" tabindex="-1" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore>
+  </div>
+</form>
+
+<pre id="overzicht" role="status" aria-live="polite" tabindex="-1" hidden></pre>
+
+<!-- Na een geslaagde inzending vervangt dit vlak het formulier -->
+<section class="blok bedankt" id="bedankt" tabindex="-1" hidden>
+  <span class="bedankt-icoon" aria-hidden="true"></span>
+  <h2><span data-tekst-service="Bedankt, uw aanvraag is ontvangen" data-tekst-klacht="Bedankt, uw klacht is ontvangen">Bedankt, uw aanvraag is ontvangen</span></h2>
+  <p>Uw referentienummer:<br><span class="bedankt-ref" id="bedankt-ref"></span></p>
+  <p><span data-tekst-service="Vermeld dit nummer als u contact met ons opneemt over deze aanvraag." data-tekst-klacht="Vermeld dit nummer als u contact met ons opneemt over deze klacht.">Vermeld dit nummer als u contact met ons opneemt over deze aanvraag.</span></p>
+</section>
+</main>
+
+<!-- Herhalend deurblok (blok B). [n] wordt bij het klonen vervangen door het deurnummer, vanaf 1.
+     'Welk type is mijn deur?' is standaard dicht. Opengeklikt toont het per type een afbeelding met een herkenningstip;
+     een klik op een kaart vult deur_[n]_type in.
+     Tot dan staat er een schematisch bovenaanzicht als placeholder (groene stip = scharnier of draaias). -->
+<template id="deur-sjabloon">
+  <fieldset class="deur">
+    <legend>Deur [n]</legend>
+    <div class="veld">
+      <label for="deur_[n]_type">Deur [n] - type <span class="req">*</span></label>
+      <select id="deur_[n]_type" name="deur_[n]_type" data-lijst="L07" required></select>
+      <details class="deurhulp">
+        <summary><span class="label">Welk type is mijn deur?</span>
+        </summary>
+        <p class="deurhulp-intro">Kijk waar uw deur draait en klik op het type dat past.</p>
+        <div class="deurtypes">
+          <button type="button" class="deurtype" data-veld="deur_[n]_type" data-type="SWING" aria-pressed="false">
+            <span class="foto" data-afbeelding="SWING">
+              <svg viewBox="0 0 120 90" aria-hidden="true"><path d="M4 70H30M90 70H116" stroke-width="4"/><path d="M30 70V12" stroke-width="3"/><path d="M30 12A58 58 0 0 1 88 70" stroke-width="1.5" stroke-dasharray="3 4"/><circle class="as" cx="30" cy="70" r="4"/></svg>
+              <span class="foto-label">Foto volgt</span>
+            </span>
+            <span class="deurtype-naam">Swing</span>
+            <span class="deurtype-uitleg">Draait open op scharnieren aan één zijkant van de deur.</span>
+          </button>
+          <button type="button" class="deurtype" data-veld="deur_[n]_type" data-type="PIVOT" aria-pressed="false">
+            <span class="foto" data-afbeelding="PIVOT">
+              <svg viewBox="0 0 120 90" aria-hidden="true"><path d="M4 70H30M90 70H116" stroke-width="4"/><path d="M46 26V86" stroke-width="3"/><path d="M46 26A44 44 0 0 1 90 70M46 86A16 16 0 0 1 30 70" stroke-width="1.5" stroke-dasharray="3 4"/><circle class="as" cx="46" cy="70" r="4"/></svg>
+              <span class="foto-label">Foto volgt</span>
+            </span>
+            <span class="deurtype-naam">Pivot</span>
+            <span class="deurtype-uitleg">Draait rond een as boven en onder in de deur, een eind van de zijkant.</span>
+          </button>
+          <button type="button" class="deurtype" data-veld="deur_[n]_type" data-type="SCHUIFWAND" aria-pressed="false">
+            <span class="foto" data-afbeelding="SCHUIFWAND">
+              <svg viewBox="0 0 120 90" aria-hidden="true"><path d="M4 70H30M90 70H116" stroke-width="4"/><path d="M30 58H60" stroke-width="1.5" stroke-dasharray="3 4"/><path d="M60 58H116" stroke-width="5"/><path d="M40 40H96M89 33l7 7-7 7" stroke-width="2"/></svg>
+              <span class="foto-label">Foto volgt</span>
+            </span>
+            <span class="deurtype-naam">Schuifwand</span>
+            <span class="deurtype-uitleg">Schuift opzij langs een rail en draait niet.</span>
+          </button>
+        </div>
+      </details>
+    </div>
+    <div class="veld">
+      <label for="deur_[n]_in">Deur [n] - ruimte aan de ene zijde (IN) <span class="req">*</span></label>
+      <select id="deur_[n]_in" name="deur_[n]_in" data-lijst="L08" required></select>
+    </div>
+    <div class="veld" data-als="deur_[n]_in=ANDERE">
+      <label for="deur_[n]_in_anders">Deur [n] - IN, vul zelf in <span class="req">*</span></label>
+      <input type="text" id="deur_[n]_in_anders" name="deur_[n]_in_anders" required>
+    </div>
+    <div class="veld">
+      <label for="deur_[n]_out">Deur [n] - ruimte aan de andere zijde (OUT) <span class="req">*</span></label>
+      <select id="deur_[n]_out" name="deur_[n]_out" data-lijst="L08" required></select>
+    </div>
+    <div class="veld" data-als="deur_[n]_out=ANDERE">
+      <label for="deur_[n]_out_anders">Deur [n] - OUT, vul zelf in <span class="req">*</span></label>
+      <input type="text" id="deur_[n]_out_anders" name="deur_[n]_out_anders" required>
+    </div>
+  </fieldset>
+</template>
+
+<script>
+  // ---------- Vertalingen: [nl, fr, de, en]. De Nederlandse tekst is de sleutel. ----------
+  // Woorden als 'Code client' en de akkoordzinnen volgen het formulier op anywaydoors.be. De rest is een VOORSTEL:
+  // laten nalezen door een moedertaalspreker. In een zin met [haken] staat de link tussen de haken.
+  var VERTALINGEN = [
+    // Titels en stappen
+    ['Serviceaanvraag', 'Demande de service', 'Serviceanfrage', 'Service request'],
+    ['Klachtmelding', 'Réclamation', 'Reklamation', 'Complaint'],
+    ['Voortgang', 'Progression', 'Fortschritt', 'Progress'],
+    ['Aanvraag', 'Demande', 'Anfrage', 'Request'],
+    ['Gegevens', 'Coordonnées', 'Angaben', 'Details'],
+    ['Deuren', 'Portes', 'Türen', 'Doors'],
+    ['Probleem', 'Problème', 'Problem', 'Problem'],
+    ['Klacht', 'Réclamation', 'Reklamation', 'Complaint'],
+    ['Bijlagen', 'Pièces jointes', 'Anhänge', 'Attachments'],
+    ['Controleren', 'Vérifier', 'Prüfen', 'Review'],
+    ['Stap {a} van {b}', 'Étape {a} sur {b}', 'Schritt {a} von {b}', 'Step {a} of {b}'],
+    ['Stap {n}: {titel}', 'Étape {n} : {titel}', 'Schritt {n}: {titel}', 'Step {n}: {titel}'],
+    ['Stap {n}: {titel} (ingevuld)', 'Étape {n} : {titel} (complétée)', 'Schritt {n}: {titel} (ausgefüllt)', 'Step {n}: {titel} (completed)'],
+    ['Vorige', 'Précédent', 'Zurück', 'Previous'],
+    ['Volgende', 'Suivant', 'Weiter', 'Next'],
+    ['Terug naar controleren', 'Retour à la vérification', 'Zurück zur Prüfung', 'Back to review'],
+    ['Wijzigen', 'Modifier', 'Ändern', 'Change'],
+    ['Niets ingevuld.', 'Rien de complété.', 'Keine Angaben.', 'Nothing entered.'],
+    ['— Kies —', '— Choisir —', '— Bitte wählen —', '— Choose —'],
+    ['Ja', 'Oui', 'Ja', 'Yes'],
+    ['Nee', 'Non', 'Nein', 'No'],
+
+    // Stap 1
+    ['Waarvoor neemt u contact op?', 'Pour quelle raison nous contactez-vous ?', 'Weshalb kontaktieren Sie uns?', 'Why are you contacting us?'],
+    ['Een probleem met uw deur, of u zoekt een handleiding, materiaal of advies', 'Un problème avec votre porte, ou vous cherchez un mode d’emploi, du matériel ou un conseil', 'Ein Problem mit Ihrer Tür, oder Sie suchen eine Anleitung, Material oder Beratung', 'A problem with your door, or you are looking for a manual, material or advice'],
+    ['Schade aan de deur, of een klacht over de plaatsing of afwerking', 'Un dommage à la porte, ou une réclamation concernant la pose ou la finition', 'Ein Schaden an der Tür oder eine Reklamation zur Montage oder Verarbeitung', 'Damage to the door, or a complaint about the installation or finishing'],
+    ['Geen klantcode bij de hand? [Dien dan een serviceaanvraag in].', 'Vous n’avez pas votre code client sous la main ? [Introduisez alors une demande de service].', 'Kundencode nicht zur Hand? [Reichen Sie dann eine Serviceanfrage ein].', 'No customer code to hand? [Submit a service request instead].'],
+    ['Wie dient de aanvraag in', 'Qui introduit la demande', 'Wer reicht die Anfrage ein', 'Who is submitting the request'],
+    ['Ik dien deze aanvraag in als', 'J’introduis cette demande en tant que', 'Ich reiche diese Anfrage ein als', 'I am submitting this request as'],
+    ['Ik dien deze klacht in als', 'J’introduis cette réclamation en tant que', 'Ich reiche diese Reklamation ein als', 'I am submitting this complaint as'],
+    ['Particulier', 'Particulier', 'Privatperson', 'Private individual'],
+    ['Partner', 'Partenaire', 'Partner', 'Partner'],
+    ['Heeft u de deuren zelf aangekocht?', 'Avez-vous acheté les portes vous-même ?', 'Haben Sie die Türen selbst gekauft?', 'Did you purchase the doors yourself?'],
+    ['Waar heeft u de deuren aangekocht?', 'Où avez-vous acheté les portes ?', 'Wo haben Sie die Türen gekauft?', 'Where did you purchase the doors?'],
+    ['Flagshipstore Massenhoven', 'Flagship store Massenhoven', 'Flagship-Store Massenhoven', 'Flagship store Massenhoven'],
+    ['Via een partner', 'Via un partenaire', 'Über einen Partner', 'Through a partner'],
+    ['Bij welke partner?', 'Chez quel partenaire ?', 'Bei welchem Partner?', 'Which partner?'],
+    ['Voor welke partner dient u deze aanvraag in?', 'Pour quel partenaire introduisez-vous cette demande ?', 'Für welchen Partner reichen Sie diese Anfrage ein?', 'For which partner are you submitting this request?'],
+
+    // Stap 2
+    ['Gegevens van de oorspronkelijke koper', 'Informations sur l’acheteur initial', 'Angaben zum ursprünglichen Käufer', 'Details of the original buyer'],
+    ['Achternaam van de oorspronkelijke koper', 'Nom de l’acheteur initial', 'Nachname des ursprünglichen Käufers', 'Last name of the original buyer'],
+    ['Op deze naam staat de order bij ons geregistreerd', 'La commande est enregistrée à ce nom chez nous', 'Unter diesem Namen ist der Auftrag bei uns registriert', 'The order is registered under this name'],
+    ['Voornaam van de oorspronkelijke koper', 'Prénom de l’acheteur initial', 'Vorname des ursprünglichen Käufers', 'First name of the original buyer'],
+    ['Extra informatie die ons kan helpen', 'Informations complémentaires qui peuvent nous aider', 'Zusätzliche Informationen, die uns helfen können', 'Additional information that may help us'],
+    ['Bijvoorbeeld het bouwjaar van de woning, een factuurnummer of het jaar van plaatsing', 'Par exemple l’année de construction de l’habitation, un numéro de facture ou l’année de pose', 'Zum Beispiel das Baujahr des Hauses, eine Rechnungsnummer oder das Montagejahr', 'For example the year the house was built, an invoice number or the year of installation'],
+    ['Contactpersoon bij de partner', 'Personne de contact chez le partenaire', 'Ansprechperson beim Partner', 'Contact person at the partner'],
+    ['Uw naam', 'Votre nom', 'Ihr Name', 'Your name'],
+    ['Uw e-mailadres', 'Votre adresse e-mail', 'Ihre E-Mail-Adresse', 'Your e-mail address'],
+    ['Uw telefoonnummer', 'Votre numéro de téléphone', 'Ihre Telefonnummer', 'Your telephone number'],
+    ['Uw eigen referentie of ordernummer', 'Votre référence ou numéro de commande', 'Ihre eigene Referenz oder Auftragsnummer', 'Your own reference or order number'],
+    ['Vermelden wij in onze communicatie terug', 'Nous la mentionnerons dans nos communications', 'Wir geben sie in unserer Kommunikation an', 'We will quote it in our communication'],
+    ['Uw gegevens', 'Vos données', 'Ihre Daten', 'Your details'],
+    ['Klantcode', 'Code client', 'Kundencode', 'Customer code'],
+    ['Naam vermeld op de factuur', 'Nom figurant sur la facture', 'Name auf der Rechnung', 'Name on the invoice'],
+    ['Straat en huisnummer', 'Rue et numéro de maison', 'Straße und Hausnummer', 'Street and house number'],
+    ['Postcode', 'Code postal', 'Postleitzahl', 'Postcode'],
+    ['Plaats', 'Localité', 'Ort', 'Town or city'],
+    ['Land', 'Pays', 'Land', 'Country'],
+    ['E-mailadres', 'Adresse e-mail', 'E-Mail-Adresse', 'E-mail address'],
+    ['Telefoonnummer', 'Numéro de téléphone', 'Telefonnummer', 'Telephone number'],
+    ['Landnummer mag, bv. +32', 'Indicatif du pays possible, p. ex. +32', 'Ländervorwahl möglich, z. B. +32', 'Country code allowed, e.g. +32'],
+    ['Gegevens van de eindklant', 'Coordonnées du client final', 'Angaben zum Endkunden', 'End customer details'],
+    ['Dossiernummer van de klant', 'Numéro de dossier du client', 'Vorgangsnummer des Kunden', 'Customer’s file number'],
+    ['Naam van de klant', 'Nom du client', 'Name des Kunden', 'Customer’s name'],
+    ['Plaatsingsadres - straat en huisnummer', 'Adresse de pose - rue et numéro de maison', 'Montageadresse - Straße und Hausnummer', 'Installation address - street and house number'],
+    ['Plaatsingsadres - postcode', 'Adresse de pose - code postal', 'Montageadresse - Postleitzahl', 'Installation address - postcode'],
+    ['Plaatsingsadres - plaats', 'Adresse de pose - localité', 'Montageadresse - Ort', 'Installation address - town or city'],
+    ['Plaatsingsadres - land', 'Adresse de pose - pays', 'Montageadresse - Land', 'Installation address - country'],
+    ['E-mailadres van de klant', 'Adresse e-mail du client', 'E-Mail-Adresse des Kunden', 'Customer’s e-mail address'],
+    ['Telefoonnummer van de klant', 'Numéro de téléphone du client', 'Telefonnummer des Kunden', 'Customer’s telephone number'],
+    ['België', 'Belgique', 'Belgien', 'Belgium'],
+    ['Nederland', 'Pays-Bas', 'Niederlande', 'Netherlands'],
+    ['Frankrijk', 'France', 'Frankreich', 'France'],
+    ['Duitsland', 'Allemagne', 'Deutschland', 'Germany'],
+    ['Luxemburg', 'Luxembourg', 'Luxemburg', 'Luxembourg'],
+
+    // Stap 3
+    ['Gegevens van de deuren', 'Informations sur les portes', 'Angaben zu den Türen', 'Door details'],
+    ['Over hoeveel deuren gaat deze aanvraag?', 'Combien de portes sont concernées par cette demande ?', 'Wie viele Türen betrifft diese Anfrage?', 'How many doors does this request concern?'],
+    ['Deur {n}', 'Porte {n}', 'Tür {n}', 'Door {n}'],
+    ['Deur [n]', 'Porte [n]', 'Tür [n]', 'Door [n]'],
+    ['Deur [n] - type', 'Porte [n] - type', 'Tür [n] - Typ', 'Door [n] - type'],
+    ['Welk type is mijn deur?', 'Quel est le type de ma porte ?', 'Welchen Typ hat meine Tür?', 'What type is my door?'],
+    ['Kijk waar uw deur draait en klik op het type dat past.', 'Regardez où votre porte pivote et cliquez sur le type correspondant.', 'Sehen Sie nach, wo sich Ihre Tür dreht, und klicken Sie auf den passenden Typ.', 'Look at where your door turns and click the matching type.'],
+    ['Foto volgt', 'Photo à venir', 'Foto folgt', 'Photo to follow'],
+    ['Voorbeeld van een {type}-deur', 'Exemple de porte {type}', 'Beispiel einer {type}-Tür', 'Example of a {type} door'],
+    ['Schuifwand', 'Paroi coulissante', 'Schiebewand', 'Sliding wall'],
+    ['Draait open op scharnieren aan één zijkant van de deur.', 'S’ouvre sur des charnières situées d’un côté de la porte.', 'Öffnet sich auf Scharnieren an einer Seite der Tür.', 'Opens on hinges on one side of the door.'],
+    ['Draait rond een as boven en onder in de deur, een eind van de zijkant.', 'Pivote autour d’un axe en haut et en bas de la porte, à distance du bord.', 'Dreht sich um eine Achse oben und unten in der Tür, mit Abstand zur Seitenkante.', 'Turns on a pivot at the top and bottom of the door, set in from the side.'],
+    ['Schuift opzij langs een rail en draait niet.', 'Coulisse sur un rail et ne pivote pas.', 'Gleitet seitlich auf einer Schiene und dreht sich nicht.', 'Slides sideways along a rail and does not turn.'],
+    ['Deur [n] - ruimte aan de ene zijde (IN)', 'Porte [n] - pièce d’un côté (IN)', 'Tür [n] - Raum auf der einen Seite (IN)', 'Door [n] - room on one side (IN)'],
+    ['Deur [n] - IN, vul zelf in', 'Porte [n] - IN, à compléter', 'Tür [n] - IN, bitte selbst eintragen', 'Door [n] - IN, please specify'],
+    ['Deur [n] - ruimte aan de andere zijde (OUT)', 'Porte [n] - pièce de l’autre côté (OUT)', 'Tür [n] - Raum auf der anderen Seite (OUT)', 'Door [n] - room on the other side (OUT)'],
+    ['Deur [n] - OUT, vul zelf in', 'Porte [n] - OUT, à compléter', 'Tür [n] - OUT, bitte selbst eintragen', 'Door [n] - OUT, please specify'],
+    // Ruimtes: gelijk aan core.room (label_fr, label_de, label_en)
+    ['Leefruimte', 'Séjour', 'Wohnzimmer', 'Living room'],
+    ['Keuken', 'Cuisine', 'Küche', 'Kitchen'],
+    ['Hal', 'Hall', 'Flur', 'Hall'],
+    ['Badkamer', 'Salle de bain', 'Badezimmer', 'Bathroom'],
+    ['Slaapkamer', 'Chambre', 'Schlafzimmer', 'Bedroom'],
+    ['Bureau', 'Bureau', 'Arbeitszimmer', 'Office'],
+    ['Berging', 'Débarras', 'Abstellraum', 'Storage room'],
+    ['Traphal', 'Cage d’escalier', 'Treppenhaus', 'Stairwell'],
+    ['Andere, namelijk', 'Autre, à savoir', 'Andere, nämlich', 'Other, namely'],
+
+    // Stap 4
+    ['Omschrijving van het probleem', 'Description du problème', 'Beschreibung des Problems', 'Problem description'],
+    ['Omschrijving van de klacht', 'Description de la réclamation', 'Beschreibung der Reklamation', 'Description of the complaint'],
+    ['Omschrijf uw probleem zo uitgebreid mogelijk aub', 'Veuillez décrire votre problème de manière aussi détaillée que possible', 'Bitte beschreiben Sie Ihr Problem so ausführlich wie möglich', 'Please describe your problem in as much detail as possible'],
+    ['Omschrijf uw klacht zo uitgebreid mogelijk aub', 'Veuillez décrire votre réclamation de manière aussi détaillée que possible', 'Bitte beschreiben Sie Ihre Reklamation so ausführlich wie möglich', 'Please describe your complaint in as much detail as possible'],
+    ['Doet dit probleem zich voor bij alle deuren van deze aanvraag?', 'Ce problème concerne-t-il toutes les portes de cette demande ?', 'Tritt dieses Problem bei allen Türen dieser Anfrage auf?', 'Does this problem affect all doors in this request?'],
+    ['Bij welke deuren doet dit probleem zich voor?', 'Quelles portes sont concernées par ce problème ?', 'Bei welchen Türen tritt dieses Problem auf?', 'Which doors are affected by this problem?'],
+    ['+ Nog een probleem toevoegen', '+ Ajouter un autre problème', '+ Weiteres Problem hinzufügen', '+ Add another problem'],
+    ['Dit probleem verwijderen', 'Supprimer ce problème', 'Dieses Problem entfernen', 'Remove this problem'],
+    ['Waarop heeft uw klacht betrekking?', 'Sur quoi porte votre réclamation ?', 'Worauf bezieht sich Ihre Reklamation?', 'What does your complaint relate to?'],
+    ['Doet deze klacht zich voor bij alle deuren van deze aanvraag?', 'Cette réclamation concerne-t-elle toutes les portes de cette demande ?', 'Betrifft diese Reklamation alle Türen dieser Anfrage?', 'Does this complaint concern all doors in this request?'],
+    ['Bij welke deuren doet deze klacht zich voor?', 'Quelles portes sont concernées par cette réclamation ?', 'Welche Türen betrifft diese Reklamation?', 'Which doors does this complaint concern?'],
+    ['+ Nog een klacht toevoegen', '+ Ajouter une autre réclamation', '+ Weitere Reklamation hinzufügen', '+ Add another complaint'],
+    ['Deze klacht verwijderen', 'Supprimer cette réclamation', 'Diese Reklamation entfernen', 'Remove this complaint'],
+    ['Schade aan de deur', 'Dommage à la porte', 'Schaden an der Tür', 'Damage to the door'],
+    ['Schade of klacht bij plaatsing of afwerking', 'Dommage ou réclamation lors de la pose ou de la finition', 'Schaden oder Reklamation bei Montage oder Verarbeitung', 'Damage or complaint about installation or finishing'],
+    ['Andere', 'Autre', 'Sonstiges', 'Other'],
+    ['Gewenste opvolging', 'Suivi souhaité', 'Gewünschte Weiterbearbeitung', 'Requested follow-up'],
+    ['Tarieven', 'Tarifs', 'Tarife', 'Rates'],
+    ['Is er een interventie gewenst?', 'Souhaitez-vous une intervention ?', 'Wünschen Sie einen Einsatz?', 'Would you like a service visit?'],
+    ['Waarnaar bent u op zoek?', 'Que recherchez-vous ?', 'Wonach suchen Sie?', 'What are you looking for?'],
+    ['Handleiding', 'Mode d’emploi', 'Anleitung', 'Manual'],
+    ['Materiaal', 'Matériel', 'Material', 'Material'],
+    ['Advies', 'Conseil', 'Beratung', 'Advice'],
+    ['Welk materiaal heeft u nodig?', 'De quel matériel avez-vous besoin ?', 'Welches Material benötigen Sie?', 'What material do you need?'],
+    ['Waarmee kunnen wij u helpen?', 'Comment pouvons-nous vous aider ?', 'Wie können wir Ihnen helfen?', 'How can we help you?'],
+    ['Bij een aanvraag via een partner geldt een interventie altijd als gewenst.', 'Pour une demande via un partenaire, une intervention est toujours considérée comme souhaitée.', 'Bei einer Anfrage über einen Partner gilt ein Einsatz immer als gewünscht.', 'For a request through a partner, a service visit is always considered requested.'],
+
+    // Stap 5
+    ['Beeldmateriaal', 'Photos et vidéos', 'Fotos und Videos', 'Photos and videos'],
+    ["Foto's en/of video's van het probleem", 'Photos et/ou vidéos du problème', 'Fotos und/oder Videos des Problems', 'Photos and/or videos of the problem'],
+    ["Foto's en/of video's van de klacht", 'Photos et/ou vidéos de la réclamation', 'Fotos und/oder Videos zur Reklamation', 'Photos and/or videos of the complaint'],
+    ['Meerdere bestanden toegestaan.', 'Plusieurs fichiers autorisés.', 'Mehrere Dateien möglich.', 'Multiple files allowed.'],
+    ['Aankoopbewijs', 'Preuve d’achat', 'Kaufbeleg', 'Proof of purchase'],
+    ['Optioneel.', 'Facultatif.', 'Optional.', 'Optional.'],
+    ['Factuur of bestelbon.', 'Facture ou bon de commande.', 'Rechnung oder Bestellschein.', 'Invoice or order form.'],
+    ['Bestanden kiezen', 'Choisir des fichiers', 'Dateien auswählen', 'Choose files'],
+    ['Bestand kiezen', 'Choisir un fichier', 'Datei auswählen', 'Choose file'],
+    ['Geen bestand gekozen', 'Aucun fichier choisi', 'Keine Datei ausgewählt', 'No file chosen'],
+    ['{n} bestanden gekozen', '{n} fichiers choisis', '{n} Dateien ausgewählt', '{n} files chosen'],
+
+    // Stap 6
+    ['Controleer uw aanvraag', 'Vérifiez votre demande', 'Prüfen Sie Ihre Anfrage', 'Check your request'],
+    ['Controleer uw klacht', 'Vérifiez votre réclamation', 'Prüfen Sie Ihre Reklamation', 'Check your complaint'],
+    ["Klopt alles? Met 'Wijzigen' gaat u terug naar die stap. Wat u al invulde, blijft bewaard.", 'Tout est correct ? Avec « Modifier », vous revenez à cette étape. Ce que vous avez déjà complété est conservé.', 'Stimmt alles? Mit „Ändern“ kehren Sie zu diesem Schritt zurück. Ihre bisherigen Angaben bleiben erhalten.', 'Is everything correct? Use “Change” to go back to that step. What you have entered is kept.'],
+    ['Akkoord', 'Accord', 'Zustimmung', 'Agreement'],
+    ['Ik verleen Anyway Doors toestemming om mijn gegevens te verwerken zoals omschreven in de [privacyverklaring]', 'J’autorise Anyway Doors à traiter mes données comme décrit dans la [déclaration de confidentialité]', 'Ich erteile Anyway Doors die Erlaubnis, meine Daten wie in der [Datenschutzerklärung] beschrieben zu verarbeiten', 'I grant Anyway Doors permission to process my data as described in the [privacy statement]'],
+    ['Ik bevestig dat ik gemachtigd ben om de gegevens van deze klant met Anyway Doors te delen ([privacyverklaring])', 'Je confirme être habilité(e) à partager les données de ce client avec Anyway Doors ([déclaration de confidentialité])', 'Ich bestätige, dass ich berechtigt bin, die Daten dieses Kunden mit Anyway Doors zu teilen ([Datenschutzerklärung])', 'I confirm that I am authorised to share this customer’s data with Anyway Doors ([privacy statement])'],
+    ['Ik verklaar mij akkoord met de actuele garantievoorwaarden en tarieven ([raadpleeg document])', 'J’accepte les conditions et tarifs de garantie en vigueur ([consulter le document])', 'Ich erkläre mich mit den aktuellen Garantiebedingungen und -sätzen einverstanden ([siehe Dokument])', 'I agree to the current warranty terms and rates ([refer to document])'],
+    ['Aanvraag versturen', 'Envoyer la demande', 'Anfrage senden', 'Send request'],
+    ['Klacht versturen', 'Envoyer la réclamation', 'Reklamation senden', 'Send complaint'],
+    ['Bedankt, uw aanvraag is ontvangen', 'Merci, votre demande a bien été reçue', 'Vielen Dank, Ihre Anfrage ist eingegangen', 'Thank you, your request has been received'],
+    ['Bedankt, uw klacht is ontvangen', 'Merci, votre réclamation a bien été reçue', 'Vielen Dank, Ihre Reklamation ist eingegangen', 'Thank you, your complaint has been received'],
+    ['Uw referentienummer:', 'Votre numéro de référence :', 'Ihre Referenznummer:', 'Your reference number:'],
+    ['Vermeld dit nummer als u contact met ons opneemt over deze aanvraag.', 'Mentionnez ce numéro si vous nous contactez au sujet de cette demande.', 'Bitte geben Sie diese Nummer an, wenn Sie uns zu dieser Anfrage kontaktieren.', 'Please quote this number if you contact us about this request.'],
+    ['Vermeld dit nummer als u contact met ons opneemt over deze klacht.', 'Mentionnez ce numéro si vous nous contactez au sujet de cette réclamation.', 'Bitte geben Sie diese Nummer an, wenn Sie uns zu dieser Reklamation kontaktieren.', 'Please quote this number if you contact us about this complaint.'],
+
+    // Foutmeldingen in het formulier
+    ['Duid minstens één deur aan.', 'Sélectionnez au moins une porte.', 'Wählen Sie mindestens eine Tür aus.', 'Select at least one door.'],
+    ['Maak een keuze.', 'Faites un choix.', 'Bitte treffen Sie eine Auswahl.', 'Please make a choice.'],
+    ['Vink dit aan om verder te gaan.', 'Cochez cette case pour continuer.', 'Kreuzen Sie dies an, um fortzufahren.', 'Tick this box to continue.'],
+    ['Voeg minstens één bestand toe.', 'Ajoutez au moins un fichier.', 'Fügen Sie mindestens eine Datei hinzu.', 'Add at least one file.'],
+    ['Voeg een bestand toe.', 'Ajoutez un fichier.', 'Fügen Sie eine Datei hinzu.', 'Add a file.'],
+    ['Maak een keuze uit de lijst.', 'Choisissez dans la liste.', 'Bitte wählen Sie aus der Liste.', 'Choose from the list.'],
+    ['Vul dit veld in.', 'Complétez ce champ.', 'Bitte füllen Sie dieses Feld aus.', 'Please fill in this field.'],
+    ['Vul een geldig e-mailadres in, bv. naam@voorbeeld.be.', 'Saisissez une adresse e-mail valide, p. ex. nom@exemple.be.', 'Geben Sie eine gültige E-Mail-Adresse ein, z. B. name@beispiel.be.', 'Enter a valid e-mail address, e.g. name@example.be.'],
+    ['Controleer dit veld.', 'Vérifiez ce champ.', 'Bitte prüfen Sie dieses Feld.', 'Please check this field.'],
+
+    // Versturen
+    ['Laat dit veld leeg', 'Laissez ce champ vide', 'Dieses Feld leer lassen', 'Leave this field empty'],
+    ['Bevestig eerst dat u geen robot bent.', 'Confirmez d’abord que vous n’êtes pas un robot.', 'Bestätigen Sie zuerst, dass Sie kein Roboter sind.', 'First confirm that you are not a robot.'],
+    ['Open dit formulier via HTTPS (of localhost) in een recente browser.', 'Ouvrez ce formulaire via HTTPS (ou localhost) dans un navigateur récent.', 'Öffnen Sie dieses Formular über HTTPS (oder localhost) in einem aktuellen Browser.', 'Open this form over HTTPS (or localhost) in a recent browser.'],
+    ['Kies een geldig formuliertype.', 'Choisissez un type de formulaire valide.', 'Wählen Sie einen gültigen Formulartyp.', 'Choose a valid form type.'],
+    ['Uw inzending wordt verstuurd…', 'Votre envoi est en cours…', 'Ihre Angaben werden gesendet…', 'Sending your submission…'],
+    ['Verzenden is mislukt.', 'L’envoi a échoué.', 'Das Senden ist fehlgeschlagen.', 'Sending failed.'],
+    ['Bevestig opnieuw dat u geen robot bent en klik op versturen om dezelfde inzending te controleren. De velden blijven hiervoor vergrendeld.', 'Confirmez à nouveau que vous n’êtes pas un robot et cliquez sur envoyer pour vérifier le même envoi. Les champs restent verrouillés à cet effet.', 'Bestätigen Sie erneut, dass Sie kein Roboter sind, und klicken Sie auf Senden, um dieselbe Einsendung zu prüfen. Die Felder bleiben dafür gesperrt.', 'Confirm again that you are not a robot and click send to check the same submission. The fields stay locked for this.'],
+    ['De ontvangst kon niet bevestigd worden. Bevestig opnieuw dat u geen robot bent en klik op versturen om exact dezelfde inzending veilig te herhalen. Houd deze pagina open; de gegevens blijven vergrendeld.', 'La réception n’a pas pu être confirmée. Confirmez à nouveau que vous n’êtes pas un robot et cliquez sur envoyer pour répéter le même envoi en toute sécurité. Gardez cette page ouverte ; les données restent verrouillées.', 'Der Eingang konnte nicht bestätigt werden. Bestätigen Sie erneut, dass Sie kein Roboter sind, und klicken Sie auf Senden, um genau dieselbe Einsendung sicher zu wiederholen. Lassen Sie diese Seite geöffnet; die Angaben bleiben gesperrt.', 'Receipt could not be confirmed. Confirm again that you are not a robot and click send to safely repeat exactly the same submission. Keep this page open; your details stay locked.'],
+
+    // Meldingen van de server (die antwoordt in het Nederlands)
+    ['Controleer de gemarkeerde velden.', 'Vérifiez les champs indiqués.', 'Bitte prüfen Sie die markierten Felder.', 'Please check the marked fields.'],
+    ['Verplicht veld.', 'Champ obligatoire.', 'Pflichtfeld.', 'Required field.'],
+    ['Kies een geldige waarde.', 'Choisissez une valeur valide.', 'Wählen Sie einen gültigen Wert.', 'Choose a valid value.'],
+    ['Vul een geldig e-mailadres in.', 'Saisissez une adresse e-mail valide.', 'Geben Sie eine gültige E-Mail-Adresse ein.', 'Enter a valid e-mail address.'],
+    ['Kies een partner uit de lijst.', 'Choisissez un partenaire dans la liste.', 'Wählen Sie einen Partner aus der Liste.', 'Choose a partner from the list.'],
+    ['Kies een ruimte uit de lijst.', 'Choisissez une pièce dans la liste.', 'Wählen Sie einen Raum aus der Liste.', 'Choose a room from the list.'],
+    ['Bevestig dat je geen robot bent.', 'Confirmez que vous n’êtes pas un robot.', 'Bestätigen Sie, dass Sie kein Roboter sind.', 'Confirm that you are not a robot.'],
+    ['Captcha ontbreekt.', 'Captcha manquant.', 'Captcha fehlt.', 'Captcha missing.'],
+    ['Captcha ongeldig of verlopen.', 'Captcha non valide ou expiré.', 'Captcha ungültig oder abgelaufen.', 'Captcha invalid or expired.'],
+    ['Captcha-verificatie mislukt. Probeer opnieuw.', 'La vérification du captcha a échoué. Réessayez.', 'Die Captcha-Prüfung ist fehlgeschlagen. Bitte versuchen Sie es erneut.', 'Captcha verification failed. Please try again.'],
+    ['Er zijn te veel inzendingen vanaf uw internetverbinding. Probeer het over een uur opnieuw.', 'Trop d’envois ont été effectués depuis votre connexion internet. Réessayez dans une heure.', 'Von Ihrer Internetverbindung wurden zu viele Einsendungen gesendet. Bitte versuchen Sie es in einer Stunde erneut.', 'Too many submissions were sent from your internet connection. Please try again in an hour.'],
+    ['De inzending kon niet verwerkt worden. Probeer opnieuw.', 'Votre envoi n’a pas pu être traité. Veuillez réessayer.', 'Ihre Einsendung konnte nicht verarbeitet werden. Bitte versuchen Sie es erneut.', 'Your submission could not be processed. Please try again.'],
+    ['De totale inzending is te groot.', 'L’envoi total est trop volumineux.', 'Die gesamte Einsendung ist zu groß.', 'The total submission is too large.'],
+    ['Bestand is leeg of overschrijdt de maximale bestandsgrootte.', 'Le fichier est vide ou dépasse la taille maximale.', 'Die Datei ist leer oder überschreitet die maximale Größe.', 'The file is empty or exceeds the maximum size.'],
+    ['Bestandstype niet ondersteund of inhoud past niet bij de extensie.', 'Type de fichier non pris en charge ou contenu ne correspondant pas à l’extension.', 'Dateityp nicht unterstützt oder Inhalt passt nicht zur Dateiendung.', 'File type not supported, or the content does not match the extension.'],
+    ['Te veel bestanden.', 'Trop de fichiers.', 'Zu viele Dateien.', 'Too many files.'],
+    ['Beeldmateriaal is verplicht bij een klacht.', 'Des photos ou vidéos sont obligatoires pour une réclamation.', 'Fotos oder Videos sind bei einer Reklamation erforderlich.', 'Photos or videos are required for a complaint.'],
+    ['Aankoopbewijs is verplicht bij een particuliere klacht.', 'Une preuve d’achat est obligatoire pour la réclamation d’un particulier.', 'Bei einer Reklamation einer Privatperson ist ein Kaufbeleg erforderlich.', 'Proof of purchase is required for a complaint from a private individual.'],
+    ['Deze inzending wordt verwerkt. Probeer opnieuw met hetzelfde token.', 'Cet envoi est en cours de traitement. Réessayez dans un instant.', 'Diese Einsendung wird verarbeitet. Bitte versuchen Sie es gleich erneut.', 'This submission is being processed. Please try again in a moment.'],
+    ['De verwerking kon niet bevestigd worden. Probeer opnieuw met dezelfde inzending.', 'Le traitement n’a pas pu être confirmé. Réessayez avec le même envoi.', 'Die Verarbeitung konnte nicht bestätigt werden. Bitte versuchen Sie es mit derselben Einsendung erneut.', 'Processing could not be confirmed. Please try again with the same submission.']
+  ];
+  var VERTALING = {};
+  VERTALINGEN.forEach(function (rij) { VERTALING[rij[0]] = rij[TALEN.indexOf(TAAL)]; });
+
+  // t('Stap {a} van {b}', { a: 1, b: 6 }). Een tekst zonder vertaling blijft Nederlands.
+  function t(nl, waarden) {
+    var tekst = VERTALING[nl] || nl;
+    if (waarden) Object.keys(waarden).forEach(function (k) { tekst = tekst.split('{' + k + '}').join(waarden[k]); });
+    return tekst;
+  }
+  function dubbelpunt() { return TAAL === 'fr' ? ' : ' : ': '; }
+  // Meldingen van de API zijn Nederlands. Andere talen: de vertaling, of een algemene melding als die er niet is.
+  function serverTekst(tekst, standaard) { return TAAL === 'nl' ? tekst : (VERTALING[tekst] || t(standaard)); }
+
+  // Voorwaarden en privacyverklaring in de taal van de klant (de versies op anywaydoors.be).
+  var LINKS = {
+    privacy: { nl: 'https://www.anywaydoors.be/privacy-policy/', fr: 'https://www.anywaydoors.be/fr/politique-de-confidentialite/',
+               de: 'https://www.anywaydoors.be/de/datenschutz/', en: 'https://www.anywaydoors.be/en/privacy-policy/' },
+    voorwaarden: { nl: 'https://www.anywaydoors.be/wp-content/uploads/2025/08/ANYWAY-service-en-garantiebepalingen-augustus-2025.pdf',
+                   fr: 'https://www.anywaydoors.be/wp-content/uploads/2025/09/ANYWAY-conditions-de-service-et-garantie-aout-2025.pdf',
+                   de: 'https://www.anywaydoors.be/wp-content/uploads/2025/09/ANYWAY-Service-und-Garantiebedingungen-August-2025.pdf',
+                   en: 'https://www.anywaydoors.be/wp-content/uploads/2025/09/ANYWAY-service-and-warranty-conditions-august-2025.pdf' }
+  };
+
+  // Een zin met een link erin: de plaats van de link verschilt per taal ('... in der [Datenschutzerklärung] beschrieben').
+  function vulZin(el) {
+    var delen = t(el.dataset.zin).match(/^([^\[]*)\[([^\]]*)\](.*)$/), link = el.querySelector('a');
+    if (!delen || !link) return;
+    link.textContent = delen[2];
+    el.replaceChildren(delen[1], link, delen[3]);
+  }
+  // Vertaalt de vaste teksten van de pagina. De gele badges zijn interne notities voor het team en blijven Nederlands.
+  function vertaalBoom(root) {
+    root.querySelectorAll('[data-zin]').forEach(vulZin);
+    root.querySelectorAll('[aria-label]').forEach(function (el) { el.setAttribute('aria-label', t(el.getAttribute('aria-label'))); });
+    var loper = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), node;
+    while ((node = loper.nextNode())) {
+      var ouder = node.parentElement;
+      if (ouder && ouder.closest('.todo, [data-zin], script, style, noscript')) continue;
+      var bron = node.nodeValue, kern = bron.replace(/\s+/g, ' ').trim();
+      if (kern && VERTALING[kern]) node.nodeValue = bron.match(/^\s*/)[0] + VERTALING[kern] + bron.match(/\s*$/)[0];
+    }
+  }
+  function vertaalPagina() {
+    document.querySelectorAll('[data-link]').forEach(function (a) { a.href = LINKS[a.dataset.link][TAAL]; });
+    if (TAAL === 'nl') return;
+    vertaalBoom(document.querySelector('main'));
+    vertaalBoom(sjabloon.content);
+  }
+
+  // Een eigen knop rond het bestandsveld: de knop van de browser volgt de taal van de browser, niet die van de pagina.
+  function initBestanden() {
+    form.querySelectorAll('input[type=file]').forEach(function (veld) {
+      var vak = document.createElement('div'), knop = document.createElement('label'), naam = document.createElement('span');
+      vak.className = 'bestand'; knop.className = 'bestand-knop'; naam.className = 'bestand-naam';
+      knop.htmlFor = veld.id; knop.textContent = t(veld.multiple ? 'Bestanden kiezen' : 'Bestand kiezen');
+      vak.appendChild(knop); vak.appendChild(naam);
+      veld.classList.add('bestand-veld');
+      veld.parentNode.insertBefore(vak, veld);
+      function toon() {
+        var n = veld.files.length;
+        naam.textContent = !n ? t('Geen bestand gekozen') : n === 1 ? veld.files[0].name : t('{n} bestanden gekozen', { n: n });
+      }
+      veld.addEventListener('change', toon);
+      toon();
+    });
+  }
+
+  // ---------- Keuzelijsten (tabblad Keuzelijsten): [CODE, label]. De CODE wordt meegestuurd. ----------
+  var LIJSTEN = {
+    // L04 - Partners: nog aan te leveren (openstaand punt 1). Tot dan = de testpartners uit core.partner (is_active = 1).
+    // De API weigert codes die niet actief in core.partner staan (foreign key), dus houd deze lijst gelijk met die tabel.
+    L04: [['P-ANTW01', 'Binnendeur Antwerpen'], ['P-GENT01', 'Deurcenter Gent'], ['P-EIND01', 'DeurDirect Eindhoven'],
+          ['P-HASS01', 'Interieur Hasselt'], ['P-LIEG01', 'Portes & Cie Liège'], ['P-BRUG01', 'Schrijnwerkerij Brugge']],
+    L05: [['BE', 'België'], ['NL', 'Nederland'], ['FR', 'Frankrijk'], ['DE', 'Duitsland'], ['LU', 'Luxemburg']],
+    L06: Array.from({ length: 30 }, function (_, i) { return [String(i + 1), String(i + 1)]; }),
+    L07: [['SWING', 'Swing'], ['PIVOT', 'Pivot'], ['SCHUIFWAND', 'Schuifwand']],
+    // L08 - Ruimte (IN/OUT): nog aan te leveren (openstaand punt 2, zie README.md). Tot dan = core.room (label_nl, sort_order).
+    // De API weigert codes die niet actief in core.room staan. ANDERE staat altijd als laatste.
+    L08: [['LIVING', 'Leefruimte'], ['KEUKEN', 'Keuken'], ['HAL', 'Hal'], ['BADKAMER', 'Badkamer'], ['SLAAPKAMER', 'Slaapkamer'],
+          ['BUREAU', 'Bureau'], ['BERGING', 'Berging'], ['TRAPHAL', 'Traphal'], ['ANDERE', 'Andere, namelijk']],
+    L09: [['HANDLEIDING', 'Handleiding'], ['MATERIAAL', 'Materiaal'], ['ADVIES', 'Advies'], ['ANDERE', 'Andere']],
+    L10: [['SCHADE_DEUR', 'Schade aan de deur'], ['PLAATSING', 'Schade of klacht bij plaatsing of afwerking'], ['ANDERE', 'Andere']]
+  };
+  var LABEL = {};
+  Object.keys(LIJSTEN).forEach(function (l) { LABEL[l] = {}; LIJSTEN[l].forEach(function (p) { p[1] = t(p[1]); LABEL[l][p[0]] = p[1]; }); });
+
+  // TODO afbeeldingen toevoegen (README.md, Openstaande punten): pad of URL van een foto per deurtype (L07).
+  // Leeg = het schematische bovenaanzicht uit #deur-sjabloon blijft als placeholder staan.
+  var DEURTYPE_AFBEELDINGEN = { SWING: '', PIVOT: '', SCHUIFWAND: '' };
+
+  // Teksten van blok C per formuliertype (F1/F2: probleem, F3/F4: klacht met categorie L10)
+  var TEKST = {
+    probleem: { kop: 'Probleem', categorie: false, tekst: 'Omschrijving van het probleem',
+      placeholder: 'Omschrijf uw probleem zo uitgebreid mogelijk aub',
+      alle: 'Doet dit probleem zich voor bij alle deuren van deze aanvraag?', welke: 'Bij welke deuren doet dit probleem zich voor?',
+      toevoegen: '+ Nog een probleem toevoegen', verwijder: 'Dit probleem verwijderen' },
+    klacht: { kop: 'Klacht', categorie: true, categorieLabel: 'Waarop heeft uw klacht betrekking?', tekst: 'Omschrijving van de klacht',
+      placeholder: 'Omschrijf uw klacht zo uitgebreid mogelijk aub',
+      alle: 'Doet deze klacht zich voor bij alle deuren van deze aanvraag?', welke: 'Bij welke deuren doet deze klacht zich voor?',
+      toevoegen: '+ Nog een klacht toevoegen', verwijder: 'Deze klacht verwijderen' }
+  };
+  Object.keys(TEKST).forEach(function (p) {
+    Object.keys(TEKST[p]).forEach(function (k) { if (typeof TEKST[p][k] === 'string') TEKST[p][k] = t(TEKST[p][k]); });
+  });
+
+  var form = document.getElementById('formulier');
+  var sjabloon = document.getElementById('deur-sjabloon');
+
+  function vulLijst(select) {
+    var lijst = LIJSTEN[select.dataset.lijst] || [];
+    var standaard = select.dataset.standaard || '';
+    if (!standaard) { var leeg = document.createElement('option'); leeg.value = ''; leeg.textContent = t('— Kies —'); select.appendChild(leeg); }
+    lijst.forEach(function (p) {
+      var o = document.createElement('option'); o.value = p[0]; o.textContent = p[1]; o.selected = (p[0] === standaard); select.appendChild(o);
+    });
+  }
+  function vulLijsten(root) { root.querySelectorAll('select[data-lijst]').forEach(function (s) { if (!s.options.length) vulLijst(s); }); }
+
+  // Huidige waarde van een veld; verborgen (disabled) velden tellen niet mee.
+  function waarde(naam) {
+    var els = form.elements[naam];
+    if (!els) return '';
+    var lijst = (typeof els.length === 'number' && !els.tagName) ? Array.prototype.slice.call(els) : [els];
+    for (var i = 0; i < lijst.length; i++) {
+      var el = lijst[i];
+      if (el.disabled) continue;
+      if (el.type === 'radio' || el.type === 'checkbox') { if (el.checked) return el.value; continue; }
+      return el.value;
+    }
+    return '';
+  }
+
+  // Voorwaarden uit de kolom 'Zichtbaar indien': veld=WAARDE, veld!=WAARDE, veld>N, veld<N; & bindt sterker dan |.
+  function evalTerm(t) {
+    var m = t.match(/^\s*([\w]+)\s*(!=|>=|<=|=|>|<)\s*(.+?)\s*$/);
+    if (!m) { console.warn('Onbekende voorwaarde: ' + t); return false; }
+    var v = waarde(m[1]), w = m[3];
+    switch (m[2]) {
+      case '=': return v === w;
+      case '!=': return v !== w;
+      case '>': return v !== '' && Number(v) > Number(w);
+      case '<': return v !== '' && Number(v) < Number(w);
+      case '>=': return v !== '' && Number(v) >= Number(w);
+      case '<=': return v !== '' && Number(v) <= Number(w);
+    }
+    return false;
+  }
+  function evalVoorwaarde(expr) {
+    return expr.split('|').some(function (conj) { return conj.split('&').every(evalTerm); });
+  }
+
+  // Toon/verberg alle blokken met data-als en zet de velden erin (on)beschikbaar. Documentvolgorde = cascade.
+  function evalueer() {
+    document.querySelectorAll('[data-als]').forEach(function (el) {
+      var ouder = el.parentElement && el.parentElement.closest('[data-als]');
+      var zichtbaar = (!ouder || !ouder.hidden) && evalVoorwaarde(el.dataset.als);
+      el.hidden = !zichtbaar;
+      el.querySelectorAll('input, select, textarea, button').forEach(function (c) { c.disabled = !zichtbaar; });
+    });
+    document.querySelectorAll('[data-verplicht-als]').forEach(function (c) {
+      var v = evalVoorwaarde(c.dataset.verplichtAls);
+      c.required = v;
+      var ster = c.id && document.querySelector('label[for="' + c.id + '"] .req');
+      if (ster) ster.hidden = !v;
+    });
+  }
+
+  // ---------- Blok B: deurblokken volgens aantal_deuren ----------
+  function aantalDeuren() { return parseInt(waarde('aantal_deuren'), 10) || 0; }
+  function renderDeuren() {
+    var n = aantalDeuren(), lijst = document.getElementById('deuren');
+    while (lijst.children.length > n) lijst.lastElementChild.remove();
+    while (lijst.children.length < n) {
+      var i = lijst.children.length + 1, wrap = document.createElement('div');
+      wrap.innerHTML = sjabloon.innerHTML.replace(/\[n\]/g, i);
+      var blok = wrap.firstElementChild;
+      vulLijsten(blok);
+      toonAfbeeldingen(blok);
+      lijst.appendChild(blok);
+    }
+  }
+  // Vervangt de placeholder door een foto zodra er een pad in DEURTYPE_AFBEELDINGEN staat. loading=lazy: de foto
+  // wordt pas geladen als de klant 'Welk type is mijn deur?' openklikt.
+  function toonAfbeeldingen(root) {
+    root.querySelectorAll('[data-afbeelding]').forEach(function (vak) {
+      var type = vak.dataset.afbeelding, url = DEURTYPE_AFBEELDINGEN[type];
+      if (!url) return;
+      var img = document.createElement('img');
+      img.src = url; img.alt = t('Voorbeeld van een {type}-deur', { type: LABEL.L07[type] || type }); img.loading = 'lazy';
+      vak.replaceChildren(img);
+    });
+  }
+  // Kaart in 'Welk type is mijn deur?' is groen omrand als dat type gekozen is.
+  function markeerDeurtypes() {
+    document.querySelectorAll('.deurtype').forEach(function (k) {
+      k.setAttribute('aria-pressed', String(waarde(k.dataset.veld) === k.dataset.type));
+    });
+  }
+  function ruimteLabel(code, andersVeld) {
+    if (!code) return '?';
+    if (code === 'ANDERE') return waarde(andersVeld) || t('Andere');
+    return LABEL.L08[code] || code;
+  }
+  // bv. 'Deur 2 - Pivot - Slaapkamer / Hal'
+  function deurDetails(i) {
+    var delen = [], type = waarde('deur_' + i + '_type'), inn = waarde('deur_' + i + '_in'), out = waarde('deur_' + i + '_out');
+    if (type) delen.push(LABEL.L07[type] || type);
+    if (inn || out) delen.push(ruimteLabel(inn, 'deur_' + i + '_in_anders') + ' / ' + ruimteLabel(out, 'deur_' + i + '_out_anders'));
+    return delen.join(' - ');
+  }
+  function deurLabel(i) {
+    var details = deurDetails(i);
+    return t('Deur {n}', { n: i }) + (details ? ' - ' + details : '');
+  }
+  // Meerkeuze 'Bij welke deuren ...': één checkbox per deur uit blok B, waarde = deurnummer.
+  function renderDeurKeuzes() {
+    var n = aantalDeuren();
+    document.querySelectorAll('[data-groep]').forEach(function (g) {
+      var naam = g.dataset.groep, boxes = g.querySelectorAll('input[type=checkbox]');
+      if (boxes.length !== n) {
+        var gekozen = {};
+        boxes.forEach(function (b) { if (b.checked) gekozen[b.value] = true; });
+        g.innerHTML = '';
+        for (var i = 1; i <= n; i++) {
+          var lab = document.createElement('label'), cb = document.createElement('input'), sp = document.createElement('span');
+          lab.className = 'keuze';
+          cb.type = 'checkbox'; cb.name = naam; cb.value = String(i); cb.checked = !!gekozen[String(i)];
+          sp.className = 'deurnaam';
+          lab.appendChild(cb); lab.appendChild(sp); g.appendChild(lab);
+        }
+      }
+      var verborgen = !!(g.closest('[data-als]') && g.closest('[data-als]').hidden);
+      g.querySelectorAll('label').forEach(function (lab, idx) {
+        lab.querySelector('input').disabled = verborgen;
+        lab.querySelector('.deurnaam').textContent = deurLabel(idx + 1);
+      });
+    });
+  }
+  // 'Minstens één deur' voor zichtbare meerkeuzes (HTML kent geen required voor een groep checkboxes).
+  function valideerGroepen() {
+    document.querySelectorAll('[data-groep]').forEach(function (g) {
+      var boxes = Array.prototype.slice.call(g.querySelectorAll('input[type=checkbox]'));
+      var actief = boxes.length && !boxes[0].disabled;
+      var ok = !actief || boxes.some(function (b) { return b.checked; });
+      boxes.forEach(function (b, i) { b.setCustomValidity(!ok && i === 0 ? t('Duid minstens één deur aan.') : ''); });
+    });
+  }
+
+  // ---------- Blok C: probleem/klacht 1 + herhaalbare extra problemen/klachten ----------
+  function meldingHtml(p, k) {
+    var tekst = TEKST[p], id = p + '_' + k, h = '';
+    if (k > 1) h += '<div class="melding-kop"><h3>' + tekst.kop + ' ' + k + '</h3>' +
+      '<button type="button" class="knop knop-sec verwijder">' + tekst.verwijder + '</button></div>';
+    if (tekst.categorie) h += '<div class="veld"><label for="' + id + '_categorie">' + tekst.categorieLabel + ' <span class="req">*</span></label>' +
+      '<select id="' + id + '_categorie" name="' + id + '_categorie" data-lijst="L10" required></select></div>';
+    h += '<div class="veld"><label for="' + id + '_tekst">' + tekst.tekst + ' <span class="req">*</span></label>' +
+      '<textarea id="' + id + '_tekst" name="' + id + '_tekst" rows="4" required placeholder="' + tekst.placeholder + '"></textarea></div>';
+    var welke = '<fieldset class="groep"><legend>' + tekst.welke + ' <span class="req">*</span></legend>' +
+      '<div class="deurkeuze" data-groep="' + id + '_deuren"></div></fieldset>';
+    if (k === 1) {
+      h += '<div data-als="aantal_deuren>1"><fieldset class="groep"><legend>' + tekst.alle + ' <span class="req">*</span></legend>' +
+        '<div class="keuzes"><label class="keuze"><input type="radio" name="' + id + '_alle" value="JA" required> ' + t('Ja') + '</label>' +
+        '<label class="keuze"><input type="radio" name="' + id + '_alle" value="NEE" required> ' + t('Nee') + '</label></div></fieldset>' +
+        '<div data-als="' + id + '_alle=NEE">' + welke + '</div></div>';
+    } else {
+      h += welke;
+    }
+    return h;
+  }
+  function hernummerExtra(container) {
+    var p = container.dataset.prefix, re = new RegExp('^' + p + '_\\d+_');
+    container.querySelectorAll('.extra > .melding').forEach(function (m, idx) {
+      var k = idx + 2;
+      m.querySelector('h3').textContent = TEKST[p].kop + ' ' + k;
+      m.querySelectorAll('[id], [name], [for], [data-groep]').forEach(function (el) {
+        ['id', 'name', 'for', 'data-groep'].forEach(function (a) {
+          if (el.hasAttribute(a)) el.setAttribute(a, el.getAttribute(a).replace(re, p + '_' + k + '_'));
+        });
+      });
+    });
+  }
+  function initMeldingen(container) {
+    var p = container.dataset.prefix, eerste = document.createElement('div'), extra = document.createElement('div'), knopP = document.createElement('p');
+    eerste.className = 'melding'; eerste.innerHTML = meldingHtml(p, 1);
+    extra.className = 'extra'; extra.dataset.als = p + '_1_alle=NEE';
+    knopP.className = 'toevoegen'; knopP.dataset.als = p + '_1_alle=NEE';
+    var knop = document.createElement('button'); knop.type = 'button'; knop.className = 'knop knop-sec'; knop.textContent = TEKST[p].toevoegen;
+    knop.addEventListener('click', function () {
+      var m = document.createElement('div'); m.className = 'melding';
+      m.innerHTML = meldingHtml(p, extra.children.length + 2);
+      m.querySelector('.verwijder').addEventListener('click', function () { m.remove(); hernummerExtra(container); update(); });
+      vulLijsten(m); extra.appendChild(m); update();
+    });
+    knopP.appendChild(knop);
+    container.appendChild(eerste); container.appendChild(extra); container.appendChild(knopP);
+    vulLijsten(container);
+  }
+
+  // ---------- Teksten die wisselen met het formuliertype ----------
+  function wisselTeksten() {
+    var klacht = waarde('formulier_type') === 'KLACHT';
+    document.querySelectorAll('[data-tekst-service]').forEach(function (el) { el.textContent = t(klacht ? el.dataset.tekstKlacht : el.dataset.tekstService); });
+    document.title = t(klacht ? 'Klachtmelding' : 'Serviceaanvraag') + ' — Anyway Doors';
+  }
+
+  // ---------- Stappen: één <section class="stap"> per stap, met voortgang bovenaan ----------
+  var stappen = Array.prototype.slice.call(form.querySelectorAll('.stap'));
+  var laatste = stappen.length - 1;
+  var huidig = 0;    // stap die nu zichtbaar is
+  var bereikt = 0;   // verste stap die de klant al geopend heeft; tot daar kan hij vrij klikken in de voortgang
+
+  function zacht() { return !window.matchMedia('(prefers-reduced-motion: reduce)').matches; }
+  function stapTitel(i) {
+    var s = stappen[i];
+    return t((waarde('formulier_type') === 'KLACHT' && s.dataset.titelKlacht) || s.dataset.titel);
+  }
+
+  // Bolletjes in de voortgang en de knoppen Vorige / Naar controleren / Volgende onderaan elke stap.
+  function initStappen() {
+    var lijst = document.getElementById('stappen');
+    stappen.forEach(function (s, j) {
+      s.tabIndex = -1;
+      var li = document.createElement('li'), b = document.createElement('button');
+      b.type = 'button'; b.className = 'stap-knop'; b.dataset.naar = String(j);
+      b.innerHTML = '<span class="stap-nr" aria-hidden="true">' + (j + 1) + '</span><span class="stap-naam" aria-hidden="true"></span>';
+      li.appendChild(b); lijst.appendChild(li);
+
+      var knoppen = s.querySelector('.stapknoppen');
+      if (!knoppen) { knoppen = document.createElement('div'); knoppen.className = 'stapknoppen'; s.appendChild(knoppen); }
+      if (j > 0) {
+        var vorige = document.createElement('button');
+        vorige.type = 'button'; vorige.className = 'knop knop-sec knop-vorige'; vorige.dataset.vorige = ''; vorige.textContent = t('Vorige');
+        knoppen.insertBefore(vorige, knoppen.firstChild);
+      }
+      if (j < laatste - 1) {
+        // Alleen zichtbaar als de klant al eens tot de controle kwam (bv. via 'Wijzigen'): springt meteen terug.
+        var controle = document.createElement('button');
+        controle.type = 'button'; controle.className = 'knop knop-sec knop-controle'; controle.dataset.naar = String(laatste);
+        controle.textContent = t('Terug naar controleren'); controle.hidden = true;
+        knoppen.appendChild(controle);
+      }
+      if (j < laatste) {
+        var volgende = document.createElement('button');
+        volgende.type = 'button'; volgende.className = 'knop knop-verzend knop-volgende'; volgende.dataset.volgende = '';
+        knoppen.appendChild(volgende);
+      }
+    });
+  }
+
+  // Werkt de voortgang bij: huidige stap, afgewerkte stappen (vinkje) en de teksten die met het formuliertype wisselen.
+  function renderVoortgang() {
+    var n = stappen.length;
+    document.getElementById('voortgang-teller').textContent = t('Stap {a} van {b}', { a: huidig + 1, b: n });
+    document.getElementById('voortgang-titel').textContent = stapTitel(huidig);
+    Array.prototype.forEach.call(document.getElementById('stappen').children, function (li, j) {
+      var b = li.firstElementChild, titel = stapTitel(j);
+      var klaar = j < laatste && j !== huidig && j <= bereikt && !ongeldigeVelden(stappen[j]).length;
+      li.classList.toggle('actief', j === huidig);
+      li.classList.toggle('klaar', klaar);
+      li.classList.toggle('voorbij', j <= huidig);
+      b.querySelector('.stap-naam').textContent = titel;
+      b.disabled = j > bereikt;
+      b.setAttribute('aria-label', t(klaar ? 'Stap {n}: {titel} (ingevuld)' : 'Stap {n}: {titel}', { n: j + 1, titel: titel }));
+      if (j === huidig) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current');
+    });
+    stappen.forEach(function (s, j) {
+      s.setAttribute('aria-label', t('Stap {a} van {b}', { a: j + 1, b: n }) + dubbelpunt() + stapTitel(j));
+      var volgende = s.querySelector('[data-volgende]');
+      if (volgende) {
+        // 'Volgende: Gegevens'; op een smal scherm enkel 'Volgende' (.knop-naar verborgen)
+        var naar = volgende.querySelector('.knop-naar');
+        if (!naar) { volgende.innerHTML = '<span>' + t('Volgende') + '<span class="knop-naar"></span></span>'; naar = volgende.querySelector('.knop-naar'); }
+        naar.textContent = dubbelpunt() + stapTitel(j + 1);
+      }
+      var controle = s.querySelector('.knop-controle');
+      if (controle) controle.hidden = bereikt < laatste;
+    });
+  }
+
+  // Toont stap i. richting: 1 = vooruit, -1 = terug, 0 = zonder animatie of scrollen (bij het laden).
+  function toonStap(i, richting, focus) {
+    stappen.forEach(function (s, j) { s.hidden = j !== i; s.classList.remove('in-vooruit', 'in-terug'); });
+    huidig = i;
+    bereikt = Math.max(bereikt, i);
+    if (i === laatste) renderSamenvatting(); else document.getElementById('overzicht').hidden = true;
+    renderVoortgang();
+    var s = stappen[i];
+    if (richting) {
+      void s.offsetWidth;   // herstart de animatie
+      s.classList.add(richting > 0 ? 'in-vooruit' : 'in-terug');
+      var top = document.getElementById('voortgang').getBoundingClientRect().top + window.scrollY - 16;
+      if (window.scrollY > top) window.scrollTo({ top: top, behavior: zacht() ? 'smooth' : 'auto' });
+    }
+    if (focus) s.focus({ preventScroll: true });
+  }
+
+  // Elke stap is een item in de browsergeschiedenis, zodat Terug in de browser een stap teruggaat.
+  function zetUrl(i, vervang) {
+    try {
+      var url = location.pathname + location.search + (i ? '#stap-' + (i + 1) : '');
+      history[vervang ? 'replaceState' : 'pushState']({ stap: i }, '', url);
+    } catch (e) { /* bv. file:// in sommige browsers: dan zonder geschiedenis */ }
+  }
+
+  // Naar stap 'doel'. Terug mag altijd; vooruit pas als de stappen ertussen in orde zijn, anders stopt het bij de
+  // eerste stap met een fout en toont het daar de foutmeldingen.
+  function gaNaar(doel, viaGeschiedenis) {
+    doel = Math.max(0, Math.min(laatste, doel));
+    var fouten = [];
+    if (doel > huidig) {
+      update();
+      for (var j = huidig; j < doel; j++) {
+        fouten = ongeldigeVelden(stappen[j]);
+        if (fouten.length) { doel = j; break; }
+      }
+    }
+    if (viaGeschiedenis) zetUrl(doel, true);
+    else if (doel !== huidig) zetUrl(doel, false);
+    if (doel !== huidig) toonStap(doel, doel > huidig ? 1 : -1, !fouten.length);
+    if (fouten.length) toonFouten(fouten);
+  }
+
+  // ---------- Foutmeldingen bij de velden ----------
+  // Zichtbare (dus niet disabled) velden van een stap die nog niet in orde zijn.
+  function ongeldigeVelden(root) {
+    return Array.prototype.filter.call(root.querySelectorAll('input, select, textarea'), function (el) {
+      return el.willValidate && !el.checkValidity();
+    });
+  }
+  function foutTekst(el) {
+    var v = el.validity;
+    if (v.customError) return el.validationMessage;
+    if (v.valueMissing) {
+      if (el.type === 'radio') return t('Maak een keuze.');
+      if (el.type === 'checkbox') return t('Vink dit aan om verder te gaan.');
+      if (el.type === 'file') return t(el.multiple ? 'Voeg minstens één bestand toe.' : 'Voeg een bestand toe.');
+      if (el.tagName === 'SELECT') return t('Maak een keuze uit de lijst.');
+      return t('Vul dit veld in.');
+    }
+    if (v.typeMismatch && el.type === 'email') return t('Vul een geldig e-mailadres in, bv. naam@voorbeeld.be.');
+    return t('Controleer dit veld.');   // de eigen melding van de browser staat in de taal van de browser
+  }
+  // Eén melding per keuzegroep (radio's, deurvinkjes, akkoord), anders één per veld. De melding komt net na het anker.
+  function ankerVan(el) { return el.closest('.keuzes, .deurkeuze, .akkoord') || el; }
+  function velden(anker) {
+    return anker.matches('input, select, textarea') ? [anker] : Array.prototype.slice.call(anker.querySelectorAll('input, select, textarea'));
+  }
+  function koppelBeschrijving(el, id, aan) {
+    var ids = (el.getAttribute('aria-describedby') || '').split(/\s+/).filter(function (x) { return x && x !== id; });
+    if (aan) ids.push(id);
+    if (ids.length) el.setAttribute('aria-describedby', ids.join(' ')); else el.removeAttribute('aria-describedby');
+  }
+  var foutTeller = 0;
+  function zetFout(anker, tekst) {
+    var m = anker.nextElementSibling;
+    if (!m || !m.classList.contains('foutmelding') || m._anker !== anker) {
+      m = document.createElement('p'); m.className = 'foutmelding'; m.id = 'fout-' + (++foutTeller); m._anker = anker;
+      anker.insertAdjacentElement('afterend', m);
+    }
+    m.textContent = tekst;
+    anker.classList.add('ongeldig');
+    velden(anker).forEach(function (el) { el.setAttribute('aria-invalid', 'true'); koppelBeschrijving(el, m.id, true); });
+  }
+  function wisFout(m) {
+    var anker = m._anker;
+    if (anker) {
+      anker.classList.remove('ongeldig');
+      velden(anker).forEach(function (el) { el.removeAttribute('aria-invalid'); koppelBeschrijving(el, m.id, false); });
+    }
+    m.remove();
+  }
+  function toonFouten(fouten) {
+    var gedaan = [];
+    fouten.forEach(function (el) {
+      var anker = ankerVan(el);
+      if (gedaan.indexOf(anker) < 0) { gedaan.push(anker); zetFout(anker, foutTekst(el)); }
+    });
+    fouten[0].scrollIntoView({ block: 'center', behavior: zacht() ? 'smooth' : 'auto' });
+    fouten[0].focus({ preventScroll: true });
+  }
+  // Na elke wijziging: meldingen die opgelost zijn verdwijnen, de rest krijgt de actuele tekst. Er komen hier geen
+  // nieuwe meldingen bij, zodat een veld dat net verschijnt niet meteen rood staat.
+  function verversFouten() {
+    form.querySelectorAll('.foutmelding').forEach(function (m) {
+      var anker = m._anker;
+      var fout = anker && anker.isConnected && velden(anker).find(function (el) { return el.willValidate && !el.checkValidity(); });
+      if (fout) zetFout(anker, foutTekst(fout)); else wisFout(m);
+    });
+  }
+
+  // ---------- Overzicht in de laatste stap ----------
+  // Labeltekst zonder sterretje, badge of hint.
+  function schoon(el) {
+    var kopie = el.cloneNode(true);
+    kopie.querySelectorAll('.req, .todo, .hint, .foutmelding').forEach(function (x) { x.remove(); });
+    return kopie.textContent.replace(/\s+/g, ' ').trim();
+  }
+  function veldLabel(el) {
+    if (el.type === 'radio' || el.type === 'checkbox') {
+      var fs = el.closest('fieldset'), lg = fs && fs.querySelector(':scope > legend');
+      return lg ? schoon(lg) : el.name;
+    }
+    return el.labels && el.labels.length ? schoon(el.labels[0]) : el.name;
+  }
+  function optieTekst(el) {
+    var lab = el.closest('label'), kort = lab && lab.querySelector('strong');
+    return kort ? kort.textContent.trim() : (lab ? schoon(lab) : el.value);
+  }
+  // 'Probleem 2 · ...' zodra er meer dan één probleem of klacht is ingevuld.
+  function meldingPrefix(naam) {
+    var m = naam.match(/^(probleem|klacht)_(\d+)_/);
+    if (!m) return '';
+    var aantal = form.querySelectorAll('textarea[name^="' + m[1] + '_"]:not(:disabled)').length;
+    return aantal > 1 ? TEKST[m[1]].kop + ' ' + m[2] + ' · ' : '';
+  }
+  // [label, waarde] voor elk zichtbaar, ingevuld veld van een stap. Een deur wordt één regel, zoals 'Pivot - Slaapkamer / Hal'.
+  function rijenVan(stap) {
+    var rijen = [], gezien = {};
+    stap.querySelectorAll('input, select, textarea').forEach(function (el) {
+      if (el.disabled || !el.name || el.type === 'hidden' || el.closest('.akkoord')) return;
+      var deur = el.name.match(/^deur_(\d+)_/);
+      if (deur) {
+        if (!gezien[deur[0]]) {
+          gezien[deur[0]] = true;
+          rijen.push([t('Deur {n}', { n: deur[1] }), deurDetails(Number(deur[1])) || '—']);
+        }
+        return;
+      }
+      if (gezien[el.name]) return;
+      var tekst;
+      if (el.type === 'radio' || el.type === 'checkbox') {
+        gezien[el.name] = true;
+        tekst = Array.prototype.filter.call(stap.querySelectorAll('input[name="' + el.name + '"]'), function (x) { return x.checked && !x.disabled; })
+          .map(optieTekst).join('\n');
+      } else if (el.type === 'file') {
+        tekst = Array.prototype.map.call(el.files, function (f) { return f.name; }).join('\n');
+      } else if (el.tagName === 'SELECT') {
+        tekst = el.value ? el.options[el.selectedIndex].text : '';
+      } else {
+        tekst = el.value.trim();
+      }
+      if (tekst) rijen.push([meldingPrefix(el.name) + veldLabel(el), tekst]);
+    });
+    return rijen;
+  }
+  function renderSamenvatting() {
+    var doel = document.getElementById('samenvatting');
+    doel.replaceChildren();
+    stappen.slice(0, laatste).forEach(function (s, j) {
+      var blok = document.createElement('div'), kop = document.createElement('div'), h = document.createElement('h3'),
+          knop = document.createElement('button');
+      blok.className = 'samenvatting-stap'; kop.className = 'samenvatting-kop';
+      h.textContent = (j + 1) + '. ' + stapTitel(j);
+      knop.type = 'button'; knop.className = 'knop knop-sec'; knop.dataset.naar = String(j);
+      knop.textContent = t('Wijzigen'); knop.setAttribute('aria-label', t('Wijzigen') + dubbelpunt() + stapTitel(j));
+      kop.appendChild(h); kop.appendChild(knop); blok.appendChild(kop);
+      var rijen = rijenVan(s);
+      if (rijen.length) {
+        var dl = document.createElement('dl');
+        rijen.forEach(function (r) {
+          var dt = document.createElement('dt'), dd = document.createElement('dd');
+          dt.textContent = r[0]; dd.textContent = r[1];   // textContent: invoer van de klant nooit als HTML
+          dl.appendChild(dt); dl.appendChild(dd);
+        });
+        blok.appendChild(dl);
+      } else {
+        var leeg = document.createElement('p'); leeg.className = 'leeg'; leeg.textContent = t('Niets ingevuld.');
+        blok.appendChild(leeg);
+      }
+      doel.appendChild(blok);
+    });
+  }
+
+  function update() {
+    renderDeuren();
+    evalueer(); evalueer();   // tweede ronde: afhankelijkheden in omgekeerde documentvolgorde
+    renderDeurKeuzes();
+    valideerGroepen();
+    markeerDeurtypes();
+    wisselTeksten();
+    verversFouten();
+    renderVoortgang();
+  }
+
+  // ---------- Start ----------
+  vertaalPagina();
+  initBestanden();
+  vulLijsten(document);
+  document.querySelectorAll('.meldingen').forEach(initMeldingen);
+  initStappen();
+  var start = new URLSearchParams(location.search).get('formulier');
+  if (start === 'klacht' || start === 'service') form.querySelector('input[name=formulier_type][value=' + start.toUpperCase() + ']').checked = true;
+  update();
+  toonStap(0, 0, false);
+  zetUrl(0, true);   // na herladen altijd terug naar stap 1 (de velden van latere stappen zijn dan leeg)
+  document.documentElement.classList.remove('vertaalt');
+    // Prefill the problem description from the URL
+  const urlParams = new URLSearchParams(window.location.search);
+  const probleem = urlParams.get('probleem');
+
+  if (probleem) {
+    const probleemVeld = document.querySelector(
+      'textarea[name="probleem_1_tekst"]'
+    );
+
+    if (probleemVeld) {
+      probleemVeld.value = probleem;
+    }
+  }
+  form.addEventListener('input', function () { if (!pending && !busy && !accepted) update(); });
+  form.addEventListener('change', function () { if (!pending && !busy && !accepted) update(); });
+
+  // Klik op een kaart in 'Welk type is mijn deur?': vul het type in, klap de hulp dicht en zet de focus op de keuzelijst.
+  form.addEventListener('click', function (e) {
+    var kaart = e.target.closest('.deurtype');
+    if (!kaart || kaart.disabled) return;
+    var select = form.elements[kaart.dataset.veld];
+    select.value = kaart.dataset.type;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    kaart.closest('details').open = false;
+    select.focus();
+  });
+  // Vorige / Volgende / Terug naar controleren, de bolletjes in de voortgang en 'Wijzigen' in het overzicht.
+  form.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-volgende], [data-vorige], [data-naar]');
+    if (!b || b.disabled) return;
+    if (b.hasAttribute('data-volgende')) gaNaar(huidig + 1);
+    else if (b.hasAttribute('data-vorige')) gaNaar(huidig - 1);
+    else gaNaar(Number(b.dataset.naar));
+  });
+  window.addEventListener('popstate', function (e) {
+    if (busy || pending || accepted) return;   // tijdens of na het versturen blijft de laatste stap staan
+    gaNaar(e.state && typeof e.state.stap === 'number' ? e.state.stap : 0, true);
+  });
+  // Punt 11 (beslist): één formulier. 'Dien dan een serviceaanvraag in' schakelt het type om zonder de pagina te herladen.
+  form.querySelectorAll('[data-kies-type]').forEach(function (a) {
+    a.addEventListener('click', function (e) {
+      e.preventDefault();
+      if (pending || busy || accepted) return;
+      var keuze = form.querySelector('input[name=formulier_type][value=' + a.dataset.kiesType + ']');
+      keuze.checked = true;
+      update();
+      keuze.focus();
+    });
+  });
+
+  // API-configuratie: inclusief /api, zonder afsluitende slash.
+  // Geen Function key, databasekolommen of opslagcredentials in dit bestand.
+  const API_BASE_URL = ''; // DEMO: niet verbonden met een API
+  var pending = null, busy = false, accepted = false, disabledBefore = null;
+  var submitButton = form.querySelector('button[type=submit]');
+  var statusBox = document.getElementById('overzicht');
+
+  function showStatus(message, isError) {
+    statusBox.textContent = message;
+    statusBox.hidden = false;
+    statusBox.classList.toggle('fout', !!isError);
+    statusBox.focus();
+  }
+  function freezeFields(freeze) {
+    if (freeze && !disabledBefore) {
+      disabledBefore = Array.from(form.querySelectorAll('input,select,textarea,button[type=button]'))
+        .map(function (el) { return [el, el.disabled]; });
+      disabledBefore.forEach(function (pair) { pair[0].disabled = true; });
+    } else if (!freeze && disabledBefore) {
+      disabledBefore.forEach(function (pair) { pair[0].disabled = pair[1]; });
+      disabledBefore = null;
+      update();
+    }
+  }
+  function fieldLabel(name) {
+    var el = Array.from(form.elements).find(function (item) { return item.name === name; });
+    if (name === 'g-recaptcha-response') return 'reCAPTCHA';
+    if (el && el.labels && el.labels.length) return schoon(el.labels[0]);
+    return name;
+  }
+
+  form.addEventListener('submit', async function (e) {
+    e.preventDefault();
+
+    // Enter in een tekstveld van een eerdere stap: naar de volgende stap in plaats van versturen.
+    if (huidig !== laatste) { if (!busy && !pending && !accepted) gaNaar(huidig + 1); return; }
+    if (busy || accepted) return;
+    if (API_BASE_URL.includes('YOUR-FUNCTION-APP')) {
+      showStatus('Stel eerst API_BASE_URL in op de URL van uw Azure Function.', true);
+      return;
+    }
+    if (!pending) {
+      update();
+      // Alle stappen nakijken (een eerdere stap kan ongeldig geworden zijn, bv. na een ander formuliertype).
+      for (var j = 0; j <= laatste; j++) {
+        var fouten = ongeldigeVelden(stappen[j]);
+        if (fouten.length) {
+          if (j !== huidig) { zetUrl(j, false); toonStap(j, -1, false); }
+          toonFouten(fouten);
+          return;
+        }
+      }
+    }
+    // DEMO: niets versturen. Na de controle van alle stappen meteen het bedankscherm met een nepreferentie.
+    accepted = true;
+    submitButton.disabled = true;
+    form.hidden = true;
+    statusBox.hidden = true;
+    var demoBedankt = document.getElementById('bedankt');
+    document.getElementById('bedankt-ref').textContent = 'DEMO-' + String(Math.floor(1000 + Math.random() * 9000));
+    demoBedankt.hidden = false;
+    demoBedankt.scrollIntoView({ block: 'start', behavior: zacht() ? 'smooth' : 'auto' });
+    demoBedankt.focus({ preventScroll: true });
+    return;
+
+    // Ook bij een herhaling: elke captcha is maar één keer geldig.
+    var captcha = window.grecaptcha && grecaptcha.getResponse();
+    if (!captcha) {
+      showStatus(t('Bevestig eerst dat u geen robot bent.'), true);
+      return;
+    }
+    if (!pending) {
+      if (!window.crypto || !crypto.randomUUID) {
+        showStatus(t('Open dit formulier via HTTPS (of localhost) in een recente browser.'), true);
+        return;
+      }
+      var data = new FormData(form);
+      var formType = String(data.get('formulier_type') || '').toLowerCase();
+      if (!['service', 'klacht'].includes(formType)) {
+        showStatus(t('Kies een geldig formuliertype.'), true);
+        return;
+      }
+      data.set('inzending_token', crypto.randomUUID());
+      data.set('taal', TAAL);
+      // Een lege honeypot niet meesturen: een oudere Function kent dit veld nog niet.
+      if (!data.get('website')) data.delete('website');
+      // Keep this exact snapshot (except the captcha) for retries after an uncertain response.
+      // onzeker: an earlier attempt with this token may have been saved.
+      pending = { data: data, url: API_BASE_URL.replace(/\/$/, '') + '/requests/' + formType, onzeker: false };
+      freezeFields(true);
+    }
+    pending.data.set('g-recaptcha-response', captcha);
+    busy = true;
+    submitButton.disabled = true;
+    form.setAttribute('aria-busy', 'true');
+    showStatus(t('Uw inzending wordt verstuurd…'), false);
+    var controller = new AbortController();
+    var timeout = setTimeout(function () { controller.abort(); }, 240000);
+    try {
+      var response = await fetch(pending.url, {
+        method: 'POST', body: pending.data, signal: controller.signal,
+        credentials: 'omit'
+        // The browser sets Content-Type and the multipart boundary itself.
+      });
+      var result = await response.json();
+      // Een Function van voor de meertaligheid weigert het veld 'taal', nog voor ze de captcha controleert: dan zonder
+      // taal opnieuw, zodat een inzending nooit mislukt door de volgorde van publiceren. Mag weg na de uitrol.
+      if (response.status === 400 && result.error && result.error.code === 'unknown_field'
+          && result.error.fields && result.error.fields.taal && pending.data.has('taal')) {
+        pending.data.delete('taal');
+        response = await fetch(pending.url, { method: 'POST', body: pending.data, signal: controller.signal, credentials: 'omit' });
+        result = await response.json();
+      }
+      if (!response.ok) {
+        var error = result.error || {};
+        var messages = [serverTekst(error.message || 'Verzenden is mislukt.', 'Verzenden is mislukt.')];
+        Object.keys(error.fields || {}).forEach(function (name) {
+          messages.push(fieldLabel(name) + dubbelpunt() + serverTekst(error.fields[name], 'Controleer dit veld.'));
+        });
+        var geweigerd = [400, 403, 404, 413, 415, 422, 429].includes(response.status) || error.code === 'token_reused';
+        // These say nothing about an earlier, uncertain attempt. A new token could then create a second ticket.
+        var zegtNiets = ['captcha_required', 'captcha_failed', 'rate_limited'].includes(error.code);
+        grecaptcha.reset(); // a captcha token can be used only once
+        if (geweigerd && !(pending.onzeker && zegtNiets)) {
+          pending = null; // server rejected the request before writing
+          freezeFields(false);
+          if (error.code === 'submission_rejected') form.elements.website.value = ''; // e.g. filled in by the browser
+        } else {
+          if (!geweigerd) pending.onzeker = true;
+          messages.push(t('Bevestig opnieuw dat u geen robot bent en klik op versturen om dezelfde inzending te controleren. De velden blijven hiervoor vergrendeld.'));
+        }
+        showStatus(messages.join('\n'), true);
+        return;
+      }
+      if (result.ok !== true || typeof result.request_id !== 'string') {
+        throw new Error('Ongeldig antwoord van de API.');
+      }
+      accepted = true;
+      pending = null;
+      grecaptcha.reset();
+      // Formulier weg, bedankvlak met het referentienummer in de plaats.
+      form.hidden = true;
+      statusBox.hidden = true;
+      var bedankt = document.getElementById('bedankt');
+      document.getElementById('bedankt-ref').textContent = result.ticket_number || result.request_id;
+      bedankt.hidden = false;
+      bedankt.scrollIntoView({ block: 'start', behavior: zacht() ? 'smooth' : 'auto' });
+      bedankt.focus({ preventScroll: true });
+    } catch (error) {
+      if (pending) {
+        pending.onzeker = true;
+        grecaptcha.reset(); // the server may already have used this captcha
+      }
+      showStatus(t('De ontvangst kon niet bevestigd worden. Bevestig opnieuw dat u geen robot bent en klik op versturen om exact dezelfde inzending veilig te herhalen. Houd deze pagina open; de gegevens blijven vergrendeld.'), true);
+    } finally {
+      clearTimeout(timeout);
+      busy = false;
+      form.removeAttribute('aria-busy');
+      submitButton.disabled = accepted;
+    }
+  });
+</script>
+</body>
+</html>
