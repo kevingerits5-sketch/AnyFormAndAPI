@@ -437,7 +437,7 @@
     <!-- F3: inleidende regel bovenaan het klachtformulier. De link schakelt binnen hetzelfde formulier naar service. -->
     <p class="intro" data-als="formulier_type=KLACHT"><span data-zin="Geen klantcode bij de hand? [Dien dan een serviceaanvraag in].">Geen klantcode bij de hand?
       <a href="?formulier=service" data-kies-type="SERVICE">Dien dan een serviceaanvraag in</a>.</span>
-      <span class="todo">Nog te beslissen: Doorverwijzing zonder klantcode: tekst en link nog vast te leggen (Bram).</span></p>
+      <span class="todo">Nog te beslissen: Doorverwijzing zonder klantcode: tekst en link nog vast te leggen.</span></p>
   </fieldset>
 
   <!-- ============ BLOK 0 - WIE DIENT DE AANVRAAG IN ============ -->
@@ -474,7 +474,7 @@
       </fieldset>
       <div class="veld" data-als="aankoopkanaal=PARTNER">
         <label for="partner_id">Bij welke partner? <span class="req">*</span>
-          <span class="todo">Nog te beslissen: Partnerlijst (L04) nog aan te leveren (Bram). Hieronder staan als placeholder de testpartners uit de database (core.partner).</span></label>
+          <span class="todo">Nog te beslissen: Partnerlijst (L04) nog aan te leveren. Hieronder staan als placeholder de testpartners uit de database (core.partner).</span></label>
         <select id="partner_id" name="partner_id" data-lijst="L04" required></select>
       </div>
     </div>
@@ -482,7 +482,7 @@
     <!-- F2 / F4: partner kiest meteen zijn partner -->
     <div class="veld" data-als="aanvrager_type=PARTNER">
       <label for="partner_id_partner">Voor welke partner dient u deze aanvraag in? <span class="req">*</span>
-        <span class="todo">Nog te beslissen: Partnerlijst (L04) nog aan te leveren (Bram). Hieronder staan als placeholder de testpartners uit de database (core.partner).</span></label>
+        <span class="todo">Nog te beslissen: Partnerlijst (L04) nog aan te leveren. Hieronder staan als placeholder de testpartners uit de database (core.partner).</span></label>
       <select id="partner_id_partner" name="partner_id" data-lijst="L04" required></select>
     </div>
   </fieldset>
@@ -519,7 +519,7 @@
     </div>
     <div class="veld">
       <label for="contact_email">Uw e-mailadres <span class="req">*</span>
-        <span class="todo">Nog te beslissen: Bevestigingsmail bij partners: enkel naar de contactpersoon, of ook naar de eindklant? (Bram)</span></label>
+        <span class="todo">Nog te beslissen: Bevestigingsmail bij partners: enkel naar de contactpersoon, of ook naar de eindklant?</span></label>
       <input type="email" id="contact_email" name="contact_email" required autocomplete="email">
     </div>
     <div class="veld">
@@ -543,7 +543,7 @@
     </div>
     <div class="veld">
       <label for="naam_factuur">Naam vermeld op de factuur <span class="req">*</span>
-        <span class="todo" data-als="zelf_aangekocht=NEE">Nog te beslissen: Dit label klopt niet bij een overname (zelf_aangekocht = NEE). Voorstel in de spec: dan 'Uw naam'. Nog niet beslist (Bram).</span></label>
+        <span class="todo" data-als="zelf_aangekocht=NEE">Nog te beslissen: Dit label klopt niet bij een overname (zelf_aangekocht = NEE). Voorstel in de spec: dan 'Uw naam'. Nog niet beslist.</span></label>
       <input type="text" id="naam_factuur" name="naam_factuur" required autocomplete="name">
     </div>
     <div class="veld">
@@ -673,12 +673,12 @@
     </div>
     <!-- F2: interventie geldt altijd als gewenst, de vraag vervalt; knop wel behouden -->
     <p data-als="aanvrager_type=PARTNER">Bij een aanvraag via een partner geldt een interventie altijd als gewenst.
-      <span class="todo">Nog te beslissen: Partner zonder interventie: een partner die enkel advies of een handleiding zoekt, heeft nu geen formulier. Bewust? (Bram)</span></p>
+      <span class="todo">Nog te beslissen: Partner zonder interventie: een partner die enkel advies of een handleiding zoekt, heeft nu geen formulier. Bewust?</span></p>
   </fieldset>
   <!-- F3/F4: blok E vervalt, maar de knop TARIEVEN is nog een open vraag (punt 9) -->
   <p class="losse-knop" data-als="formulier_type=KLACHT">
     <a class="knop knop-tarieven" data-link="voorwaarden" href="https://anywaydoors.be/wp-content/uploads/2025/08/ANYWAY-service-en-garantiebepalingen-augustus-2025.pdf" target="_blank" rel="noopener">Tarieven</a>
-    <span class="todo">Nog te beslissen: Knop TARIEVEN op het klachtformulier behouden of niet, nu de vraag naar interventie vervalt? (Bram)</span></p>
+    <span class="todo">Nog te beslissen: Knop TARIEVEN op het klachtformulier behouden of niet, nu de vraag naar interventie vervalt?</span></p>
   </section>
 
   <!-- =================================== STAP 5 - BIJLAGEN =================================== -->
@@ -692,7 +692,7 @@
       <label for="media"><span data-tekst-service="Foto's en/of video's van het probleem" data-tekst-klacht="Foto's en/of video's van de klacht">Foto's en/of video's van het probleem</span>
         <span class="req" hidden>*</span></label>
       <span class="hint" id="media_hint">Meerdere bestanden toegestaan.
-        <span class="todo" data-als="formulier_type=KLACHT">Nog te beslissen: Fotochecklist bij klachten: vaste reeks afdwingen (vooraanzicht, achterzijde, hangzijde, sluitzijde, detail)? (Bram) Niet gebouwd.</span></span>
+        <span class="todo" data-als="formulier_type=KLACHT">Nog te beslissen: Fotochecklist bij klachten: vaste reeks afdwingen (vooraanzicht, achterzijde, hangzijde, sluitzijde, detail)? Niet gebouwd.</span></span>
       <!-- F1/F2 optioneel, F3/F4 verplicht -->
       <input type="file" id="media" name="media" multiple accept=".jpg,.jpeg,.png,.gif,.webp,.heic,.heif,.mp4,.m4v,.mov,.avi,.webm" data-verplicht-als="formulier_type=KLACHT" aria-describedby="media_hint">
     </div>
@@ -733,7 +733,7 @@
       <label class="akkoord"><input type="checkbox" name="akkoord_gemachtigd" value="JA" required>
         <span><span data-zin="Ik bevestig dat ik gemachtigd ben om de gegevens van deze klant met Anyway Doors te delen ([privacyverklaring])">Ik bevestig dat ik gemachtigd ben om de gegevens van deze klant met Anyway Doors te delen
         (<a data-link="privacy" href="https://anywaydoors.be/privacy-policy/" target="_blank" rel="noopener">privacyverklaring</a>)</span> <span class="req">*</span>
-        <span class="todo">Nog te beslissen: Verklaring gemachtigd vervangt het privacy-akkoord op de partnerformulieren; de eindklant kan zelf niet aanvinken. Voorleggen aan wie de privacyverklaring beheert (Bram).</span></span></label>
+        <span class="todo">Nog te beslissen: Verklaring gemachtigd vervangt het privacy-akkoord op de partnerformulieren; de eindklant kan zelf niet aanvinken. Voorleggen aan wie de privacyverklaring beheert.</span></span></label>
     </div>
     <label class="akkoord"><input type="checkbox" name="akkoord_garantie" value="JA" required>
       <span><span data-zin="Ik verklaar mij akkoord met de actuele garantievoorwaarden en tarieven ([raadpleeg document])">Ik verklaar mij akkoord met de actuele garantievoorwaarden en tarieven
